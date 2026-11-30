@@ -100,57 +100,51 @@ export function createTools(service) {
     return service.getSessionProject(exec.agent.session)
   }
 
+  /** 分派到具体的 `action`；未知值给出可用的候选，而不是静默成功。 */
+  function requireAction(args, allowed) {
+    const action = requireString(args, 'action', { max: 40 })
+    if (!allowed.includes(action)) {
+      invalid(`unknown action "${action}"; expected one of: ${allowed.join(', ')}`)
+    }
+    return action
+  }
+
   const definitions = [
     {
       name: 'memory_search',
       description:
-        'Search stored memories with local semantic similarity, keyword search, or SQLite full-text fallback. '
-        + 'Use it for past decisions, previous conversations, and "what did we decide about X" questions. '
-        + 'Filter by project or topic when the question names one. Every result carries a similarity score. '
-        + 'The response reports mode=keyword when the embedding model is unavailable.',
+        'Find memories. action:"search" runs semantic/keyword search over stored memories (use it for past decisions, '
+        + 'previous conversations and "what did we decide about X"); action:"recall" browses recent memories by '
+        + 'project/topic metadata instead (use it for "what have we been working on in project X"). '
+        + 'Every search result carries a similarity score; mode=keyword means the embedding backend was unavailable.',
       parameters: parameters({
-        query: { type: 'string', description: 'What to search for, in natural language.' },
-        project: { type: 'string', description: 'Optional project filter.' },
+        action: { type: 'string', enum: ['search', 'recall'], description: 'search = by meaning; recall = browse recent by project/topic.' },
+        query: { type: 'string', description: 'search only: what to look for, in natural language (required for search).' },
+        project: { type: 'string', description: 'Optional project filter (recall defaults to the session project).' },
         topic: { type: 'string', description: 'Optional topic filter.' },
-        n_results: { type: 'integer', minimum: 1, maximum: 20, description: 'Results to return (default 5, max 20).' },
-      }, ['query']),
+        n_results: { type: 'integer', minimum: 1, maximum: 50, description: 'Results to return (search default 5 max 20; recall default 10 max 50).' },
+      }, ['action']),
       output: { schema: outputSchema, render },
       async execute(args, exec) {
         try {
-          const query = requireString(args, 'query', { max: 2_000 })
-          const search = await service.search(query, {
-            project: projectFor(args, exec) || null,
-            topic: optionalString(args, 'topic') || null,
-            n_results: optionalNumber(args, 'n_results', { min: 1, max: 20 }),
-          })
-          if (search.results.length === 0) {
-            return result(`No memories found for: "${query}"`, { mode: search.mode, count: 0 })
+          const action = requireAction(args, ['search', 'recall'])
+          if (action === 'search') {
+            const query = requireString(args, 'query', { max: 2_000 })
+            const search = await service.search(query, {
+              project: projectFor(args, exec) || null,
+              topic: optionalString(args, 'topic') || null,
+              n_results: optionalNumber(args, 'n_results', { min: 1, max: 20 }),
+            })
+            if (search.results.length === 0) {
+              return result(`No memories found for: "${query}"`, { action, mode: search.mode, count: 0 })
+            }
+            const text = [
+              `Found ${search.results.length} memories for "${query}" (${search.mode} search):`,
+              '',
+              ...search.results.map(formatMemory),
+            ].join('\n\n---\n\n')
+            return result(truncate(text), { action, mode: search.mode, count: search.results.length, query })
           }
-          const text = [
-            `Found ${search.results.length} memories for "${query}" (${search.mode} search):`,
-            '',
-            ...search.results.map(formatMemory),
-          ].join('\n\n---\n\n')
-          return result(truncate(text), { mode: search.mode, count: search.results.length, query })
-        } catch (error) {
-          throw wrapError(error)
-        }
-      },
-    },
-    {
-      name: 'memory_recall',
-      description:
-        'Browse recent memories by project or topic metadata instead of semantic similarity. '
-        + 'Use it for "what have we been working on in project X" questions. Defaults to the current session project '
-        + 'so a bare call gives project context; pass an explicit project (including "general") to override.',
-      parameters: parameters({
-        project: { type: 'string', description: 'Project filter (defaults to the session project).' },
-        topic: { type: 'string', description: 'Topic filter.' },
-        n_results: { type: 'integer', minimum: 1, maximum: 50, description: 'Results to return (default 10, max 50).' },
-      }, []),
-      output: { schema: outputSchema, render },
-      async execute(args, exec) {
-        try {
           const project = projectFor(args, exec, { defaultToSession: true }) || null
           const topic = optionalString(args, 'topic') || null
           const recall = await service.recall({
@@ -159,7 +153,7 @@ export function createTools(service) {
             n_results: optionalNumber(args, 'n_results', { min: 1, max: 50 }),
           })
           if (recall.results.length === 0) {
-            return result(`No memories found for: ${[project, topic].filter(Boolean).join('/') || 'all'}`, { count: 0 })
+            return result(`No memories found for: ${[project, topic].filter(Boolean).join('/') || 'all'}`, { action, count: 0 })
           }
           const label = [project, topic].filter(Boolean).join('/') || 'all projects'
           const text = [
@@ -167,211 +161,202 @@ export function createTools(service) {
             '',
             ...recall.results.map(formatMemory),
           ].join('\n\n---\n\n')
-          return result(truncate(text), { count: recall.results.length, project, topic })
+          return result(truncate(text), { action, count: recall.results.length, project, topic })
         } catch (error) {
           throw wrapError(error)
         }
       },
     },
     {
-      name: 'memory_status',
+      name: 'memory_browse',
       description:
-        'Show the memory store overview: total memories, project distribution, storage size, embedding/keyword backend '
-        + 'health, preview settings, knowledge-graph counts, and palace tunnel count.',
-      parameters: parameters({}),
-      output: { schema: outputSchema, render },
-      async execute() {
-        try {
-          const snapshot = await service.statusSnapshot()
-          const lines = ['## Memory Status', '']
-          if (snapshot.state !== 'ready') {
-            lines.push(`- **Backend**: ${snapshot.state}${snapshot.error ? ` — ${snapshot.error}` : ''}`)
-            if (snapshot.hint) lines.push(`- **Hint**: ${snapshot.hint}`)
-            return result(lines.join('\n'), snapshot)
-          }
-          const stats = snapshot.stats
-          const store = snapshot.store
-          lines.push(
-            `- **Total memories**: ${stats.total}`,
-            `- **Storage**: ${stats.storageSizeKb} KB`,
-            `- **Sessions**: ${stats.sessions}`,
-            `- **Embedding backend**: ${snapshot.models.embedding}${store.embedding_error ? ` (${store.embedding_error})` : ''}`,
-            `- **Keyword index**: ${snapshot.fts.enabled ? 'enabled' : 'disabled'}`,
-            `- **Default project**: ${snapshot.config.defaultProject || '(session project)'}`,
-          )
-          if (stats.oldest) lines.push(`- **Range**: ${stats.oldest} → ${stats.newest}`)
-          const projects = Object.entries(stats.projects)
-          if (projects.length > 0) {
-            lines.push('', '### Projects')
-            for (const [name, count] of projects.sort((a, b) => b[1] - a[1])) {
-              lines.push(`- ${name}: ${count}`)
-            }
-          }
-          const knowledge = await service.knowledgeStats().catch(() => null)
-          if (knowledge && knowledge.entityCount > 0) {
-            lines.push('', '### Knowledge Graph', `- Entities: ${knowledge.entityCount}`, `- Facts: ${knowledge.tripleCount} (${knowledge.activeTriples} active)`)
-          }
-          const palace = await service.palace().catch(() => null)
-          if (palace && palace.edges.length > 0) {
-            lines.push('', '### Palace Tunnels', `- ${palace.edges.length} tunnel(s) connect projects`)
-          }
-          return result(lines.join('\n'), snapshot)
-        } catch (error) {
-          throw wrapError(error)
-        }
-      },
-    },
-    {
-      name: 'memory_graph',
-      description:
-        'Show the palace graph: projects are nodes and shared non-general topics create tunnel edges between them. '
-        + 'Use it to discover cross-project relationships and to find a topic worth traversing with memory_tunnel.',
-      parameters: parameters({}),
-      output: { schema: outputSchema, render },
-      async execute() {
-        try {
-          const graph = await service.palace()
-          if (graph.nodes.length === 0) return result('No projects in the palace yet.', graph)
-          const lines = ['## Palace Graph', '', '### Wings (projects)']
-          for (const node of [...graph.nodes].sort((a, b) => b.memoryCount - a.memoryCount)) {
-            const rooms = node.topics.length > 0 ? ` — rooms: ${node.topics.join(', ')}` : ''
-            lines.push(`- **${node.name}** (${node.memoryCount} memories)${rooms}`)
-          }
-          lines.push('', '### Tunnels (shared topics)')
-          if (graph.edges.length === 0) {
-            lines.push('No tunnels yet: every topic is project-unique. Sharing a topic across projects creates a tunnel.')
-          } else {
-            for (const edge of [...graph.edges].sort((a, b) => b.strength - a.strength)) {
-              lines.push(`- **${edge.projectA}** ↔ **${edge.projectB}** via "${edge.topic}" (${edge.strength} memories)`)
-            }
-          }
-          return result(truncate(lines.join('\n'), MAX_GRAPH_TEXT), graph)
-        } catch (error) {
-          throw wrapError(error)
-        }
-      },
-    },
-    {
-      name: 'memory_tunnel',
-      description:
-        'Traverse a palace tunnel: return recent memories on one shared topic from two projects. '
-        + 'Use it after memory_graph reports a tunnel, to compare how the same concern appears in each project.',
+        'Navigate the archive without searching: action:"status" is the store overview (totals, storage, backend health, '
+        + 'graph counts); "taxonomy" is the project → topic → count tree; "rooms" lists topic rooms; "graph" is the '
+        + 'palace graph of projects and tunnels; "tunnel" reads one shared topic across two projects; '
+        + '"duplicate" checks whether content already exists before you write it. '
+        + 'Start with status or taxonomy when you do not yet know which project/topic to search.',
       parameters: parameters({
-        topic: { type: 'string', description: 'The shared topic to traverse.' },
-        project_a: { type: 'string', description: 'First project.' },
-        project_b: { type: 'string', description: 'Second project.' },
-        n_results: { type: 'integer', minimum: 1, maximum: 50, description: 'Results to return (default 10, max 50).' },
-      }, ['topic', 'project_a', 'project_b']),
+        action: { type: 'string', enum: ['status', 'taxonomy', 'rooms', 'graph', 'tunnel', 'duplicate'], description: 'What to look at.' },
+        project: { type: 'string', description: 'rooms: optional project filter.' },
+        topic: { type: 'string', description: 'tunnel: the shared topic to traverse.' },
+        project_a: { type: 'string', description: 'tunnel: first project.' },
+        project_b: { type: 'string', description: 'tunnel: second project.' },
+        content: { type: 'string', description: 'duplicate: the content to check.' },
+        threshold: { type: 'number', minimum: 0, maximum: 1, description: 'duplicate: similarity threshold (default 0.9).' },
+        n_results: { type: 'integer', minimum: 1, maximum: 50, description: 'tunnel: results to return (default 10, max 50).' },
+      }, ['action']),
       output: { schema: outputSchema, render },
       async execute(args) {
         try {
-          const topic = normalizeTopicLabel(requireString(args, 'topic'))
-          const projectA = normalizeProjectLabel(requireString(args, 'project_a'))
-          const projectB = normalizeProjectLabel(requireString(args, 'project_b'))
-          const hits = await service.tunnel(
-            topic,
-            projectA,
-            projectB,
-            optionalNumber(args, 'n_results', { min: 1, max: 50 }),
-          )
-          if (hits.length === 0) {
-            return result(`No memories found in tunnel: ${projectA} ↔ ${projectB} via "${topic}".`, { count: 0 })
+          const action = requireAction(args, ['status', 'taxonomy', 'rooms', 'graph', 'tunnel', 'duplicate'])
+          if (action === 'status') {
+            const snapshot = await service.statusSnapshot()
+            const lines = ['## Memory Status', '']
+            if (snapshot.state !== 'ready') {
+              lines.push(`- **Backend**: ${snapshot.state}${snapshot.error ? ` — ${snapshot.error}` : ''}`)
+              if (snapshot.hint) lines.push(`- **Hint**: ${snapshot.hint}`)
+              return result(lines.join('\n'), snapshot)
+            }
+            const stats = snapshot.stats
+            const store = snapshot.store
+            lines.push(
+              `- **Total memories**: ${stats.total}`,
+              `- **Storage**: ${stats.storageSizeKb} KB`,
+              `- **Sessions**: ${stats.sessions}`,
+              `- **Embedding backend**: ${snapshot.models.embedding}${store.embedding_error ? ` (${store.embedding_error})` : ''}`,
+              `- **Keyword index**: ${snapshot.fts.enabled ? 'enabled' : 'disabled'}`,
+              `- **Default project**: ${snapshot.config.defaultProject || '(session project)'}`,
+            )
+            if (stats.oldest) lines.push(`- **Range**: ${stats.oldest} → ${stats.newest}`)
+            const projects = Object.entries(stats.projects)
+            if (projects.length > 0) {
+              lines.push('', '### Projects')
+              for (const [name, count] of projects.sort((a, b) => b[1] - a[1])) lines.push(`- ${name}: ${count}`)
+            }
+            const knowledge = await service.knowledgeStats().catch(() => null)
+            if (knowledge && knowledge.entityCount > 0) {
+              lines.push('', '### Knowledge Graph', `- Entities: ${knowledge.entityCount}`, `- Facts: ${knowledge.tripleCount} (${knowledge.activeTriples} active)`)
+            }
+            const palace = await service.palace().catch(() => null)
+            if (palace && palace.edges.length > 0) lines.push('', '### Palace Tunnels', `- ${palace.edges.length} tunnel(s) connect projects`)
+            return result(lines.join('\n'), snapshot)
           }
-          const text = [
-            `## Tunnel: ${projectA} ↔ ${projectB} via "${topic}"`,
-            '',
-            ...hits.map(formatMemory),
-          ].join('\n\n---\n\n')
-          return result(truncate(text), { count: hits.length, topic, projects: [projectA, projectB] })
+          if (action === 'taxonomy') {
+            const tree = await service.taxonomy()
+            if (tree.length === 0) return result('No memories stored yet.', tree)
+            const lines = ['## Taxonomy']
+            for (const project of tree) {
+              lines.push(project.total === undefined
+                ? `- **${project.project}**`
+                : `- **${project.project}** (${project.total} memories)`)
+              for (const topic of project.topics) lines.push(`  - ${topic.topic}: ${topic.count}`)
+            }
+            return result(truncate(lines.join('\n')), tree)
+          }
+          if (action === 'rooms') {
+            const rooms = await service.rooms(optionalString(args, 'project') || undefined)
+            if (rooms.length === 0) return result('No rooms yet: no memories stored for the selected scope.', rooms)
+            const text = rooms.map(room => `- **${room.topic}**: ${room.count} memories — projects: ${room.projects.join(', ')}`).join('\n')
+            return result(`## Rooms\n\n${text}`, rooms)
+          }
+          if (action === 'graph') {
+            const graph = await service.palace()
+            if (graph.nodes.length === 0) return result('No projects in the palace yet.', graph)
+            const lines = ['## Palace Graph', '', '### Wings (projects)']
+            for (const node of [...graph.nodes].sort((a, b) => b.memoryCount - a.memoryCount)) {
+              const rooms = node.topics.length > 0 ? ` — rooms: ${node.topics.join(', ')}` : ''
+              lines.push(`- **${node.name}** (${node.memoryCount} memories)${rooms}`)
+            }
+            lines.push('', '### Tunnels (shared topics)')
+            if (graph.edges.length === 0) {
+              lines.push('No tunnels yet: every topic is project-unique. Sharing a topic across projects creates a tunnel.')
+            } else {
+              for (const edge of [...graph.edges].sort((a, b) => b.strength - a.strength)) {
+                lines.push(`- **${edge.projectA}** ↔ **${edge.projectB}** via "${edge.topic}" (${edge.strength} memories)`)
+              }
+            }
+            return result(truncate(lines.join('\n'), MAX_GRAPH_TEXT), graph)
+          }
+          if (action === 'tunnel') {
+            const topic = normalizeTopicLabel(requireString(args, 'topic'))
+            const projectA = normalizeProjectLabel(requireString(args, 'project_a'))
+            const projectB = normalizeProjectLabel(requireString(args, 'project_b'))
+            const hits = await service.tunnel(topic, projectA, projectB, optionalNumber(args, 'n_results', { min: 1, max: 50 }))
+            if (hits.length === 0) {
+              return result(`No memories found in tunnel: ${projectA} ↔ ${projectB} via "${topic}".`, { action, count: 0 })
+            }
+            const text = [`## Tunnel: ${projectA} ↔ ${projectB} via "${topic}"`, '', ...hits.map(formatMemory)].join('\n\n---\n\n')
+            return result(truncate(text), { action, count: hits.length, topic, projects: [projectA, projectB] })
+          }
+          const content = requireString(args, 'content', { max: 20_000 })
+          const checked = await service.checkDuplicate(content, optionalNumber(args, 'threshold', { min: 0, max: 1 }))
+          if (!checked.isDuplicate) return result('No duplicate found.', checked)
+          if (checked.hashMatch) return result('Exact duplicate: identical content already exists.', checked)
+          const match = checked.semanticMatch
+          return result(`Similar memory found (${(match.similarity * 100).toFixed(1)}% match, ${match.project}/${match.topic}):\n${match.text}`, checked)
         } catch (error) {
           throw wrapError(error)
         }
       },
     },
     {
-      name: 'knowledge_add',
+      name: 'memory_fact',
       description:
-        'Add a temporal fact (subject → predicate → object) to the knowledge graph. Use it when the user states a '
-        + 'durable fact or decision. Set valid_from/valid_to for time-bounded facts. Common predicates: uses, '
-        + 'depends_on, decided, prefers, created_by, replaces, implements.',
+        'Read and write durable facts in the knowledge graph (subject → predicate → object, with validity spans). '
+        + 'action:"add" records a fact when the user states a durable decision or dependency; "query" reads the facts '
+        + 'about one entity (use it to re-read what you recorded, and pass at_time to see what was true then); '
+        + '"invalidate" marks a fact no longer true by setting valid_to, never deleting history; "timeline" shows '
+        + 'chronological fact history; "status" shows graph statistics. Common predicates: uses, depends_on, decided, '
+        + 'prefers, created_by, replaces, implements.',
       parameters: parameters({
-        subject: { type: 'string', description: 'Subject entity, e.g. myapp or Alice.' },
-        predicate: { type: 'string', description: 'Relationship, e.g. uses or depends_on.' },
-        object: { type: 'string', description: 'Object entity, e.g. PostgreSQL or React.' },
-        valid_from: { type: 'string', description: 'ISO date when the fact became true.' },
-        valid_to: { type: 'string', description: 'ISO date when the fact stopped being true.' },
-        project: { type: 'string', description: 'Project context (defaults to the session project).' },
-      }, ['subject', 'predicate', 'object']),
+        action: { type: 'string', enum: ['add', 'query', 'invalidate', 'timeline', 'status'], description: 'What to do with the knowledge graph.' },
+        subject: { type: 'string', description: 'add/invalidate: subject entity, e.g. myapp or Alice.' },
+        predicate: { type: 'string', description: 'add/invalidate: relationship, e.g. uses or depends_on.' },
+        object: { type: 'string', description: 'add/invalidate: object entity, e.g. PostgreSQL or React.' },
+        entity: { type: 'string', description: 'query/timeline: entity name (timeline may omit it for the global history).' },
+        valid_from: { type: 'string', description: 'add: ISO date when the fact became true.' },
+        valid_to: { type: 'string', description: 'add: ISO date when the fact stopped being true.' },
+        at_time: { type: 'string', description: 'query: ISO date/time to read the facts as of that moment.' },
+        ended: { type: 'string', description: 'invalidate: ISO date when the fact ended (default now).' },
+        project: { type: 'string', description: 'Optional project context (add defaults to the session project; query filters by it).' },
+      }, ['action']),
       output: { schema: outputSchema, render },
       async execute(args, exec) {
         try {
-          const subject = requireString(args, 'subject', { max: 300 })
-          const predicate = requireString(args, 'predicate', { max: 200 })
-          const object = requireString(args, 'object', { max: 300 })
-          const added = await service.addTriple({
-            subject,
-            predicate,
-            object,
-            valid_from: optionalString(args, 'valid_from', { max: 64 }) || null,
-            valid_to: optionalString(args, 'valid_to', { max: 64 }) || null,
-            project: projectFor(args, exec, { defaultToSession: true }) || 'general',
-          })
-          const since = optionalString(args, 'valid_from', { max: 64 })
-          return result(
-            `Added fact: **${subject}** ${predicate} **${object}**${since ? ` (since ${since})` : ''} (#${added.id}, r${added.revision}).`,
-            added,
-          )
-        } catch (error) {
-          throw wrapError(error)
-        }
-      },
-    },
-    {
-      name: 'knowledge_query',
-      description:
-        'Query facts about an entity, optionally as of a point in time and within one project. '
-        + 'Pass "at_time" to see what was true at that moment instead of every recorded fact.',
-      parameters: parameters({
-        entity: { type: 'string', description: 'Entity name to query.' },
-        at_time: { type: 'string', description: 'ISO date/time to query as of.' },
-        project: { type: 'string', description: 'Optional project filter.' },
-      }, ['entity']),
-      output: { schema: outputSchema, render },
-      async execute(args) {
-        try {
-          const entity = requireString(args, 'entity', { max: 300 })
-          const queried = await service.queryEntity(entity, {
-            at_time: optionalString(args, 'at_time', { max: 64 }) || undefined,
-            project: optionalString(args, 'project') || undefined,
-          })
-          if (!queried.entity) return result(`No entity found for "${entity}".`, queried)
-          const facts = queried.facts
-          if (facts.length === 0) return result(`Entity ${queried.entity.name} has no matching facts.`, queried)
-          const text = [
-            `## ${queried.entity.name} (${queried.entity.type})`,
-            '',
-            formatFacts(facts),
-          ].join('\n')
-          return result(truncate(text), queried)
-        } catch (error) {
-          throw wrapError(error)
-        }
-      },
-    },
-    {
-      name: 'knowledge_status',
-      description: 'Show knowledge-graph statistics: entity count, fact count, active facts, entity types, and top predicates.',
-      parameters: parameters({}),
-      output: { schema: outputSchema, render },
-      async execute() {
-        try {
+          const action = requireAction(args, ['add', 'query', 'invalidate', 'timeline', 'status'])
+          if (action === 'add') {
+            const subject = requireString(args, 'subject', { max: 300 })
+            const predicate = requireString(args, 'predicate', { max: 200 })
+            const object = requireString(args, 'object', { max: 300 })
+            const added = await service.addTriple({
+              subject, predicate, object,
+              valid_from: optionalString(args, 'valid_from', { max: 64 }) || null,
+              valid_to: optionalString(args, 'valid_to', { max: 64 }) || null,
+              project: projectFor(args, exec, { defaultToSession: true }) || 'general',
+            })
+            const since = optionalString(args, 'valid_from', { max: 64 })
+            return result(
+              `Added fact: **${subject}** ${predicate} **${object}**${since ? ` (since ${since})` : ''} (#${added.id}, r${added.revision}).`,
+              added,
+            )
+          }
+          if (action === 'query') {
+            const entity = requireString(args, 'entity', { max: 300 })
+            const queried = await service.queryEntity(entity, {
+              at_time: optionalString(args, 'at_time', { max: 64 }) || undefined,
+              project: optionalString(args, 'project') || undefined,
+            })
+            if (!queried.entity) return result(`No entity found for "${entity}".`, queried)
+            const facts = queried.facts
+            if (facts.length === 0) return result(`Entity ${queried.entity.name} has no matching facts.`, queried)
+            return result(truncate([`## ${queried.entity.name} (${queried.entity.type})`, '', formatFacts(facts)].join('\n')), queried)
+          }
+          if (action === 'invalidate') {
+            const subject = requireString(args, 'subject', { max: 300 })
+            const predicate = requireString(args, 'predicate', { max: 200 })
+            const object = requireString(args, 'object', { max: 300 })
+            const invalidated = await service.invalidateFact(
+              subject, predicate, object,
+              optionalString(args, 'ended', { max: 64 }) || new Date().toISOString(),
+            )
+            if (invalidated.status === 'not_found') {
+              invalid(`no active fact found for ${subject} ${predicate} ${object}; use memory_fact action:"query" to inspect it`)
+            }
+            return result(`Invalidated fact #${invalidated.id} (r${invalidated.revision}): ${subject} ${predicate} ${object}.`, invalidated)
+          }
+          if (action === 'timeline') {
+            const entity = optionalString(args, 'entity', { max: 300 })
+            const timeline = await service.timeline(entity || undefined)
+            if (timeline.length === 0) return result(entity ? `No facts found for "${entity}".` : 'No facts recorded yet.', timeline)
+            const text = timeline.map(fact => {
+              const start = fact.valid_from || fact.created_at
+              const end = fact.valid_to || 'present'
+              return `- ${start} → ${end}: ${fact.subject} ${fact.predicate} ${fact.object} (${fact.project})`
+            }).join('\n')
+            return result(truncate(`## Timeline\n\n${text}`), timeline)
+          }
           const stats = await service.knowledgeStats()
-          const lines = [
-            '## Knowledge Graph Status',
-            '',
-            `- **Entities**: ${stats.entityCount}`,
-            `- **Facts**: ${stats.tripleCount} (${stats.activeTriples} active)`,
-          ]
+          const lines = ['## Knowledge Graph Status', '', `- **Entities**: ${stats.entityCount}`, `- **Facts**: ${stats.tripleCount} (${stats.activeTriples} active)`]
           const types = Object.entries(stats.entityTypes)
           if (types.length > 0) {
             lines.push('', '### Entity types')
@@ -389,134 +374,7 @@ export function createTools(service) {
       },
     },
     {
-      name: 'memory_list_rooms',
-      description: 'List topic rooms with memory counts, and the projects that contain each topic. Use it to orient before a filtered recall.',
-      parameters: parameters({
-        project: { type: 'string', description: 'Optional project filter.' },
-      }, []),
-      output: { schema: outputSchema, render },
-      async execute(args) {
-        try {
-          const rooms = await service.rooms(optionalString(args, 'project') || undefined)
-          if (rooms.length === 0) return result('No rooms yet: no memories stored for the selected scope.', rooms)
-          const text = rooms.map(room => `- **${room.topic}**: ${room.count} memories — projects: ${room.projects.join(', ')}`).join('\n')
-          return result(`## Rooms\n\n${text}`, rooms)
-        } catch (error) {
-          throw wrapError(error)
-        }
-      },
-    },
-    {
-      name: 'memory_taxonomy',
-      description: 'Show the full project → topic → count tree so you can choose a project/topic filter for search or recall.',
-      parameters: parameters({}),
-      output: { schema: outputSchema, render },
-      async execute() {
-        try {
-          const tree = await service.taxonomy()
-          if (tree.length === 0) return result('No memories stored yet.', tree)
-          const lines = ['## Taxonomy']
-          for (const project of tree) {
-            lines.push(project.total === undefined
-              ? `- **${project.project}**`
-              : `- **${project.project}** (${project.total} memories)`)
-            for (const topic of project.topics) lines.push(`  - ${topic.topic}: ${topic.count}`)
-          }
-          return result(truncate(lines.join('\n')), tree)
-        } catch (error) {
-          throw wrapError(error)
-        }
-      },
-    },
-    {
-      name: 'memory_check_duplicate',
-      description:
-        'Check whether content already exists, by exact content hash or by semantic similarity at a threshold. '
-        + 'Read-only: it reports an existing memory instead of writing one.',
-      parameters: parameters({
-        content: { type: 'string', description: 'Content to check.' },
-        threshold: { type: 'number', minimum: 0, maximum: 1, description: 'Similarity threshold (default 0.9).' },
-      }, ['content']),
-      output: { schema: outputSchema, render },
-      async execute(args) {
-        try {
-          const content = requireString(args, 'content', { max: 20_000 })
-          const checked = await service.checkDuplicate(
-            content,
-            optionalNumber(args, 'threshold', { min: 0, max: 1 }),
-          )
-          if (!checked.isDuplicate) return result('No duplicate found.', checked)
-          if (checked.hashMatch) return result('Exact duplicate: identical content already exists.', checked)
-          const match = checked.semanticMatch
-          return result(
-            `Similar memory found (${(match.similarity * 100).toFixed(1)}% match, ${match.project}/${match.topic}):\n${match.text}`,
-            checked,
-          )
-        } catch (error) {
-          throw wrapError(error)
-        }
-      },
-    },
-    {
-      name: 'knowledge_invalidate',
-      description:
-        'Mark an active fact as no longer true by setting its valid_to timestamp. '
-        + 'Use it when the user says a decision or dependency changed; do not delete history.',
-      parameters: parameters({
-        subject: { type: 'string', description: 'Subject entity of the active fact.' },
-        predicate: { type: 'string', description: 'Predicate of the active fact.' },
-        object: { type: 'string', description: 'Object entity of the active fact.' },
-        ended: { type: 'string', description: 'ISO date when the fact ended (default now).' },
-      }, ['subject', 'predicate', 'object']),
-      output: { schema: outputSchema, render },
-      async execute(args) {
-        try {
-          const subject = requireString(args, 'subject', { max: 300 })
-          const predicate = requireString(args, 'predicate', { max: 200 })
-          const object = requireString(args, 'object', { max: 300 })
-          const invalidated = await service.invalidateFact(
-            subject,
-            predicate,
-            object,
-            optionalString(args, 'ended', { max: 64 }) || new Date().toISOString(),
-          )
-          if (invalidated.status === 'not_found') {
-            invalid(`no active fact found for ${subject} ${predicate} ${object}; use knowledge_query to inspect it`)
-          }
-          return result(`Invalidated fact #${invalidated.id} (r${invalidated.revision}): ${subject} ${predicate} ${object}.`, invalidated)
-        } catch (error) {
-          throw wrapError(error)
-        }
-      },
-    },
-    {
-      name: 'knowledge_timeline',
-      description:
-        'Show chronological fact history, globally or for one entity. Includes active and invalidated facts ordered by validity start.',
-      parameters: parameters({
-        entity: { type: 'string', description: 'Optional entity to scope the timeline.' },
-      }, []),
-      output: { schema: outputSchema, render },
-      async execute(args) {
-        try {
-          const entity = optionalString(args, 'entity', { max: 300 })
-          const timeline = await service.timeline(entity || undefined)
-          if (timeline.length === 0) {
-            return result(entity ? `No facts found for "${entity}".` : 'No facts recorded yet.', timeline)
-          }
-          const text = timeline.map(fact => {
-            const start = fact.valid_from || fact.created_at
-            const end = fact.valid_to || 'present'
-            return `- ${start} → ${end}: ${fact.subject} ${fact.predicate} ${fact.object} (${fact.project})`
-          }).join('\n')
-          return result(truncate(`## Timeline\n\n${text}`), timeline)
-        } catch (error) {
-          throw wrapError(error)
-        }
-      },
-    },
-    {
-      name: 'memory_diary_read',
+      name: 'memory_diary',
       description: 'Read the most recent diary entries for an agent, oldest first so the sequence reads chronologically.',
       parameters: parameters({
         agent_name: { type: 'string', description: 'Agent identity that owns the diary.' },
@@ -526,10 +384,7 @@ export function createTools(service) {
       async execute(args) {
         try {
           const agentName = requireString(args, 'agent_name', { max: 100 })
-          const entries = await service.diaryRead({
-            agent_name: agentName,
-            last_n: optionalNumber(args, 'last_n', { min: 1, max: 100 }),
-          })
+          const entries = await service.diaryRead({ agent_name: agentName, last_n: optionalNumber(args, 'last_n', { min: 1, max: 100 }) })
           if (entries.length === 0) return result(`No diary entries for ${agentName}.`, entries)
           const text = entries.map(entry => `### ${entry.timestamp}\n${entry.text}`).join('\n\n')
           return result(truncate(`## Diary — ${agentName}\n\n${text}`), entries)

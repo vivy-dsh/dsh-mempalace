@@ -7,7 +7,7 @@ DeepSeek Harness 的持久语义记忆插件，移植自 [pi-mempalace](https://
 - 时序知识图谱（实体、三元组、有效期、失效、版本账本）
 - 只读日记、只读近期记忆预览
 - 左侧栏管理面板：概览、记忆（只读归档与检索）、搜索、知识图谱、宫殿图、日记、设置
-- 14 个模型工具与 `/mempalace` 命令
+- 4 个模型工具（`action` 分派）与 `/mempalace` 命令
 
 ## 安装
 
@@ -95,24 +95,33 @@ HF_ENDPOINT=https://hf-mirror.com npm run setup:mempalace -- --warm-models
 
 ## 工具
 
-14 个模型工具；记忆工具全部只读，知识图谱写入保持显式。
+4 个模型工具（2026-11-30 由 14 个合并而来，见下）；记忆读取全部只读，知识图谱写入保持显式。
 
-| 工具 | 用途 |
-| --- | --- |
-| `memory_search` | 语义/关键字搜索，可按 project/topic 过滤 |
-| `memory_recall` | 按项目/话题读取上下文 |
-| `memory_status` | 总量、项目分布、存储与后端状态 |
-| `memory_graph` | 宫殿图节点与隧道 |
-| `memory_tunnel` | 沿话题跨项目钻取 |
-| `knowledge_add` | 新增实体或三元组（显式写入） |
-| `knowledge_query` | 按实体/谓语查询事实 |
-| `knowledge_status` | 知识图谱统计 |
-| `memory_list_rooms` | 话题房间列表 |
-| `memory_taxonomy` | 项目 → 话题树 |
-| `memory_check_duplicate` | hash + 语义查重（只读，只报告不写入） |
-| `knowledge_invalidate` | 设置事实失效时间（显式写入） |
-| `knowledge_timeline` | 实体/全局事实时间线 |
-| `memory_diary_read` | 读最近日记（只读归档） |
+| 工具 | action | 用途 |
+| --- | --- | --- |
+| `memory_search` | `search` | 语义/关键字搜索，可按 project/topic 过滤 |
+| | `recall` | 按项目/话题读取上下文 |
+| `memory_browse` | `status` | 总量、项目分布、存储与后端状态 |
+| | `taxonomy` | 项目 → 话题树 |
+| | `rooms` | 话题房间列表 |
+| | `graph` | 宫殿图节点与隧道 |
+| | `tunnel` | 沿话题跨项目钻取 |
+| | `duplicate` | hash + 语义查重（只读，只报告不写入） |
+| `memory_fact` | `add` | 新增三元组（显式写入） |
+| | `query` | 按实体查询事实，可带 `at_time` |
+| | `invalidate` | 设置事实失效时间（显式写入） |
+| | `timeline` | 实体/全局事实时间线 |
+| | `status` | 知识图谱统计 |
+| `memory_diary` | — | 读最近日记（只读归档） |
+
+**为什么合并**：14 个工具实测只用得到少数几个（58 个会话 14571 次调用里 `memory_tunnel`
+/ `memory_check_duplicate` / `knowledge_query` 各 **0 次**，`knowledge_add` 57 次），
+真正的问题是「14 个长得很像的名字之间的选择歧义」，不是 token。合并后
+schema 从 1861 → 1276 tokens，且 `knowledge_query` 被写成
+`memory_fact action:"query"` 的默认读回路径，避免「只写不读」。
+
+老名字（`memory_recall`、`knowledge_add` 等）**不再存在**：传进 `action` 会得到
+`INVALID_ARGS ... unknown action`，并列出可用候选。
 
 工具返回 `{ text, data }`；`text` 给模型，`data` 供 UI/调试。参数错误返回结构化 `INVALID_ARGS`，不会抛出未处理异常。
 
