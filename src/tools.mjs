@@ -287,7 +287,11 @@ export function createTools(service) {
         + 'about one entity (use it to re-read what you recorded, and pass at_time to see what was true then); '
         + '"invalidate" marks a fact no longer true by setting valid_to, never deleting history; "timeline" shows '
         + 'chronological fact history; "status" shows graph statistics. Common predicates: uses, depends_on, decided, '
-        + 'prefers, created_by, replaces, implements.',
+        + 'created_by, replaces, implements. '
+        + 'Record facts about THINGS (projects, components, dependencies, architectural decisions). Facts about the '
+        + 'PERSON — name and how to address them, preferences and dislikes, boundaries, standing requests — belong to '
+        + 'the active memory card (memory_card_remember), not here: this graph is for durable knowledge, and it has no '
+        + 'decay, so a person-fact written here would never fade and would be duplicated there.',
       parameters: parameters({
         action: { type: 'string', enum: ['add', 'query', 'invalidate', 'timeline', 'status'], description: 'What to do with the knowledge graph.' },
         subject: { type: 'string', description: 'add/invalidate: subject entity, e.g. myapp or Alice.' },
