@@ -51,6 +51,34 @@ function writeJsonAtomic(file, value) {
   fs.renameSync(temporary, file)
 }
 
+
+/**
+ * Keep every config field that still validates, defaulting only the ones that do not.
+ *
+ * `validateConfig` is all-or-nothing by design (it guards the live plugin), but migration
+ * runs once over a file a previous version wrote. Discarding the whole file because one
+ * bound now disagrees throws away settings the user chose deliberately.
+ *
+ * @param candidate - the merged config about to be written.
+ * @param warn - reporter for each dropped field.
+ * @param firstError - the original failure, reported once for context.
+ * @returns a config with the offending fields replaced by their defaults.
+ */
+function salvageConfig(candidate, warn, firstError) {
+  const result = { ...DEFAULTS }
+  if (firstError?.message) warn(`config.json 含无效字段（${firstError.message}），逐项保留仍有效的设置`)
+  for (const [key, value] of Object.entries(candidate)) {
+    if (!Object.hasOwn(DEFAULTS, key)) continue
+    try {
+      validateConfig({ ...result, [key]: value })
+      result[key] = value
+    } catch {
+      warn(`config.json 的 ${key} 无效，已回退为默认值 ${JSON.stringify(DEFAULTS[key])}`)
+    }
+  }
+  return result
+}
+
 /**
  * Retires MemPalace's legacy capture settings and identity file once per state directory.
  * Backups are written before any rewrite; the marker is written last and contains no identity bytes.
@@ -96,10 +124,14 @@ export function retireLegacyState(stateDir, { now = new Date(), logger = console
               savePersistedConfig(stateDir, validateConfig(next))
               rewritten = true
             } catch (error) {
+              // One invalid field must not wipe every valid setting. Resetting to DEFAULTS
+              // silently discarded the user's defaultProject, chunkSize and embeddingModel
+              // because an unrelated pair of bounds disagreed. Retry field by field and keep
+              // everything that still validates.
+              const salvaged = salvageConfig(next, warn, error)
               try {
-                savePersistedConfig(stateDir, validateConfig({ ...DEFAULTS }))
+                savePersistedConfig(stateDir, validateConfig(salvaged))
                 rewritten = true
-                warn(`config.json 含无效字段，已重置为默认值：${error.message}`)
               } catch (fallbackError) {
                 warn(`config.json 无法重写：${fallbackError.message}`)
               }

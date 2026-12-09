@@ -4,7 +4,7 @@ import * as path from 'node:path'
 const USAGE = [
   '用法：',
   '  /mempalace status               查看记忆宫殿状态',
-  '  /mempalace search <关键词>       语义或关键字搜索',
+  '  /mempalace search <关键词>       语义或关键字搜索（默认全部项目；@关键词 只搜当前项目）',
   '  /mempalace stats                统计信息',
   '  /mempalace project [名称]        查看或设置当前项目标签',
   '  /mempalace export               导出全部数据到状态目录',
@@ -87,11 +87,19 @@ export function applyCommands(ctx, service) {
             return { kind: 'success', text: statusText(await service.statusSnapshot()) }
           case 'search': {
             if (!argument) return { kind: 'error', text: `请提供搜索关键词。\n${USAGE}` }
-            const searched = await service.search(argument, {
-              project: service.getSessionProject(session) || null,
+            // Search every project by default. Scoping to the session's project meant a
+            // memory written under another project's name was unreachable from the
+            // project you were sitting in — `/mempalace search 记忆卡` answered "没有找到"
+            // while the row existed. `@project` restricts it again when that is wanted.
+            const scoped = argument.startsWith('@')
+            const query = scoped ? argument.slice(1).trim() : argument
+            if (!query) return { kind: 'error', text: `请提供搜索关键词。\n${USAGE}` }
+            const searched = await service.search(query, {
+              project: scoped ? (service.getSessionProject(session) || null) : null,
               n_results: 5,
             })
-            return { kind: 'success', text: searchText(searched) }
+            const scope = scoped ? `仅本项目（${service.getSessionProject(session) || '未设置'}）` : '全部项目'
+            return { kind: 'success', text: `${searchText(searched)}\n\n（范围：${scope}；用 @关键词 只搜当前项目）` }
           }
           case 'stats':
             return { kind: 'success', text: statsText(await service.stats()) }
@@ -114,7 +122,8 @@ export function applyCommands(ctx, service) {
             fs.writeFileSync(target, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 })
             return {
               kind: 'success',
-              text: `已导出 ${payload.memories.length} 条记忆、${payload.entities.length} 个实体、${payload.triples.length} 条事实到：\n${target}`,
+              text: `已导出 ${payload.memories.length} 条记忆、${payload.entities.length} 个实体、${payload.triples.length} 条事实到：\n${target}`
+          + `\n（每次导出都会新建一个文件，不会自动清理；旧文件可自行删除，目录：${directory}）`,
             }
           }
           default:

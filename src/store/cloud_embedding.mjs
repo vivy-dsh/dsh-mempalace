@@ -13,7 +13,9 @@ const PROBE_TEXT = 'memapalace embedding probe 向量自检'
 
 export class CloudEmbeddingError extends Error {
   constructor(code, message, hint) {
-    super(message)
+    // The hint is part of the message because the model's tool path renders only
+    // `Error: ${message}` — a hint kept solely as a property never reaches the caller.
+    super(hint ? `${message}（${hint}）` : message)
     this.name = 'CloudEmbeddingError'
     this.code = code
     this.hint = hint
@@ -104,11 +106,19 @@ export class CloudEmbeddingService {
     return key
   }
 
-  #fail(code, message, hint) {
+  /**
+   * Report a terminal failure.
+   *
+   * `transient` decides whether the breaker is armed: an outage (5xx, 429, timeout, network)
+   * is worth backing off from, but a configuration mistake (400, 404, bad model name) will
+   * never fix itself — arming the breaker there would make the user wait five minutes after
+   * correcting the setting.
+   */
+  #fail(code, message, hint, { transient = true } = {}) {
     this.lastError = message
     this.lastHint = hint
     this.lastCode = code
-    this.degradedUntil = this.now() + this.degradeMs
+    this.degradedUntil = transient ? this.now() + this.degradeMs : 0
     const error = new CloudEmbeddingError(code, message, hint)
     this.logger.warn?.(`dsh-mempalace: ${message}${hint ? `（${hint}）` : ''}`)
     return error
@@ -132,14 +142,17 @@ export class CloudEmbeddingService {
         signal: controller.signal,
       })
     } catch (error) {
+      // Both of these are outages, so they must arm the breaker like 429/5xx do. They used to
+      // build the error directly instead of going through #fail(), so `degradedUntil` was never
+      // set: an unreachable endpoint was retried on every single call, forever.
       if (error?.name === 'AbortError') {
         throw Object.assign(
-          new CloudEmbeddingError('MEMPALACE_EMBEDDING_TIMEOUT', `向量请求超过 ${this.timeoutMs}ms`, '检查网络或调大 cloudEmbeddingTimeoutMs'),
+          this.#fail('MEMPALACE_EMBEDDING_TIMEOUT', `向量请求超过 ${this.timeoutMs}ms`, '检查网络或调大 cloudEmbeddingTimeoutMs'),
           { retryable: true },
         )
       }
       throw Object.assign(
-        new CloudEmbeddingError('MEMPALACE_EMBEDDING_NETWORK', `无法连接 ${this.slot.endpoint}：${errorMessage(error)}`, '检查网络与 baseURL'),
+        this.#fail('MEMPALACE_EMBEDDING_NETWORK', `无法连接 ${this.slot.endpoint}：${errorMessage(error)}`, '检查网络与 baseURL'),
         { retryable: true },
       )
     } finally {
@@ -154,13 +167,18 @@ export class CloudEmbeddingService {
           `确认 ${this.slot.authRef} 是有效的 ${this.slot.kind} key，且已开通该模型`)
       }
       if (response.status === 429) {
-        throw Object.assign(new CloudEmbeddingError('MEMPALACE_EMBEDDING_RATE_LIMIT', `向量接口限流（HTTP 429）：${summary}`, '稍后重试或降低重建频率'), { retryable: true })
+        throw Object.assign(
+          this.#fail('MEMPALACE_EMBEDDING_RATE_LIMIT', `向量接口限流（HTTP 429）：${summary}`, '稍后重试或降低重建频率'),
+          { retryable: true },
+        )
       }
       if (response.status === 400 && /dimensions/i.test(detail)) {
         throw Object.assign(new CloudEmbeddingError('MEMPALACE_EMBEDDING_DIMENSIONS_UNSUPPORTED', `接口不接受 dimensions=该项目：${summary}`, '改用支持自定义维度的模型，或接受默认维度并在配置里对齐', ), { retryWithoutDimensions: true })
       }
       throw Object.assign(
-        new CloudEmbeddingError('MEMPALACE_EMBEDDING_HTTP', `向量接口返回 HTTP ${response.status}：${summary}`, '查看世界网关的接入点与模型名'),
+        this.#fail('MEMPALACE_EMBEDDING_HTTP', `向量接口返回 HTTP ${response.status}：${summary}`, '查看世界网关的接入点与模型名',
+          // 4xx (other than the retryable ones) means the request/config is wrong, not the service.
+          { transient: RETRYABLE_STATUS.has(response.status) || response.status >= 500 }),
         { retryable: RETRYABLE_STATUS.has(response.status) },
       )
     }

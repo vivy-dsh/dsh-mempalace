@@ -34,12 +34,22 @@ migration.json  一次性退役标记（已备份配置与身份文件的路径�
 archive/        旧 identity.txt 的归档位置
 runtime.json    本机组件 IPC 地址与令牌（0600）
 models/         向量与话题模型缓存
-backups/        导入/维护前的备份
+backups/        数据库快照（导入前自动一份；也可在面板点「立即备份」）
+exports/        `/mempalace export` 写出的 JSON 快照（每次一个新文件，0600，不自动清理）
+memories.jsonl  旧版（JSONL）存储；仅在主库为空时被一次性导入，之后不再读取
 ```
+
+`memories.jsonl` 只用于从更早的版本升级：主库没有任何行且该文件存在时，逐行读取并导入
+（坏行、缺字段、向量维度不符的行会被跳过并继续），导入后该文件保持原样、不再读取。
 
 不会写入 `~/.pi`、项目源码目录或其他位置。
 
-本插件不再自动捕获对话，也不向系统提示注入人格或记忆。手工记忆写、删除与日记写已退役；活跃个人记忆由 ActMem 提交，MemPalace 只读归档，知识图谱写入保持显式（`knowledge_add` / `knowledge_invalidate`）。历史 `source='auto-capture'` 行保留且仍可检索。面板的记忆页是只读归档与检索投影，不提供新增或删除入口。启动时的一次性迁移会备份旧 `config.json` 并移除已删除的捕获/注入字段，把旧 `identity.txt` 备份后移入 `archive/`，并写 `migration.json`；之后不再读取身份文件。近期记忆预览只在面板和 `GET /recent-memory` 中展示，标记为不可信参考数据，受 `wakeUpMaxTokens` 上限约束。
+**没有自动清理，也不需要。** 面板「存储占用」直接显示库大小，可以自己看着增长。
+实测（36.5 天、69 行）：正文 14 KB、每行向量 1.5 KB（384 维 float32）；按这个速率一年约
+690 行、合计 2 MB 上下。即便到 7 万行，向量也只占约 100 MB——SQLite 处理这个量级没有压力。
+需要回收空间时用面板的「整理数据库（VACUUM）」，它只重排文件、不删数据。
+
+本插件不再自动捕获对话，也不向系统提示注入人格或记忆。手工记忆写、删除与日记写已退役；活跃个人记忆由 ActMem 提交，MemPalace 只读归档，知识图谱写入保持显式（`knowledge_add` / `knowledge_invalidate`）。历史 `source='auto-capture'` 行保留且仍可检索。面板的记忆页是只读归档与检索投影，不提供新增或删除入口。启动时的一次性迁移会备份旧 `config.json` 并移除已删除的捕获/注入字段，把旧 `identity.txt` 备份后移入 `archive/`，并写 `migration.json`；之后不再读取身份文件。近期记忆预览只在面板和 `GET /recent-memory` 中展示，标记为不可信参考数据，受 `wakeUpMaxTokens` 上限约束；**预览同样排除敏感内容**（密钥/证件/私密话题不会出现在屏幕上）。
 
 ## 模型与离线降级
 
@@ -58,6 +68,10 @@ HF_ENDPOINT=https://hf-mirror.com npm run setup:mempalace -- --warm-models
 
 `modelLoadTimeoutMs` 控制显式预热的等待上限（默认 60 秒），超时只影响本次预热。
 
+**预热成功后会自动为当前活动空间补齐缺失向量**（只补缺的，不重算已有的）。这一步是后台的、
+不阻塞预热返回，但**数量多时可能持续数分钟**——面板的「预热模型」按钮在成功提示里说明了这一点，
+要单独重建或看结果用「维护 → 重建缺失向量」。
+
 ## 多向量空间与云端向量
 
 同一数据库可并存多个向量空间（本地 384 维 + 云端任意维），每个空间一张 `vec0` 表，`embedding_spaces` 登记、`memory_spaces` 记录归属。旧库首次启动原地收养 `vec_memories`，并在 `backups/` 写迁移前快照。
@@ -73,19 +87,31 @@ HF_ENDPOINT=https://hf-mirror.com npm run setup:mempalace -- --warm-models
 
 用户消息到达后，`system-prompt/assemble` 瀑布把可能相关的旧事注入为一条 `mempalace:recall` 上下文：
 
-- 四信号打分：`0.65·cosine + 0.15·lexical + 0.10·importance + 0.10·recency`；无查询向量时后三项按 0.35 归一化。
+- **排序分**：`0.65·cosine + 0.15·lexical + 0.10·importance + 0.10·recency`；无查询向量时后三项按 0.35 归一化。
+- **资格分（`gate`）**：同一组信号但**去掉 recency**、其余按比例重归一化，阈值 `recallMinScore` 判的是它。
+  recency 是偏好不是证据——用含 recency 的分数做门限会让旧事随时间不可召回（实测：覆盖率刚好达标的
+  记忆在 60 天时复合分 0.398，已低于默认 0.4，且一路降到 0.293）。年龄只决定顺序，不决定资格。
+- **覆盖率门限 `recallMinCoverage`**（默认 0.35）：命中的旧事至少要包含问题里这么多内容。
+  分母取 **`min(查询 bigram 数, 内容 bigram 数)`**：
+  - 不取并集（Jaccard）——否则长记忆逐字包含整句查询也只得 0.06；
+  - 也不恒取查询长度——否则**一句话结论不可能覆盖比它更长的提问**（实测「记忆卡要用四工具」
+    对「记忆卡的工具是怎么设计的」只得 0.30，低于阈值而召回不到），而短笔记恰恰是最该被记住的。
+  内容比查询长时 `min` 不生效，所以长记忆的行为与"分母恒为查询"完全一致。
 - 只对真人用户消息触发，子代理与 system-prompt 快照不触发；每条用户消息只注入一次，后续步骤从历史读到同一块。
+  子代理的三种形态都算：`header.origin === 'subagent'`、`delegationDepth > 0`、`header.parentSessionId` 存在——任一成立即不注入。
+  **少于 4 个字符的用户消息不触发**（「嗯」「好」「继续」这类应答没有可检索的内容，查了也只会召回噪声）。
 - 超过 `recallTimeoutMs` 退回关键字；再失败则本回合不注入。
 - 敏感内容（密钥、证件/银行卡/手机号、私密话题）永不自动注入。
-- 块自带 `【想起的旧事】` 页眉与「不是当前事实」页脚。
+- **两条列表规则不同，这是有意的**：给模型/注入用的列表（`memory_search`、`memory_browse action:"recall"`、隧道、近期预览）**过滤**敏感行；面板「记忆」页是你主动浏览自己的归档，**返回内容但标记**（「敏感内容」徽标）。导出是备份，**完整保留**，否则恢复时会丢数据。
+- 块自带 `【想起的旧事】` 页眉与「不是当前事实」页脚；长记忆的多块会折叠成一条，非首块标注「（第 N 段，节选）」。
 
-开关：`recallInjectionEnabled`、`recallTopK`、`recallMinScore`、`recallMaxChars`、`recallTimeoutMs`、`recallExcludeSensitive`。
+开关：`recallInjectionEnabled`、`recallTopK`、`recallMinScore`（判 `gate`）、`recallMinCoverage`、`recallMaxChars`、`recallTimeoutMs`、`recallExcludeSensitive`。
 
 ## 命令
 
 ```text
 /mempalace status
-/mempalace search <query>
+/mempalace search <query>       默认搜全部项目；@<query> 只搜当前项目
 /mempalace stats
 /mempalace project <name>
 /mempalace export
@@ -129,6 +155,10 @@ schema 从 1861 → 1276 tokens，且 `knowledge_query` 被写成
 
 前缀 `/dsh-mempalace/api`，只监听回环地址；非 GET 请求校验同源，POST 必须是 `application/json`，默认 512 KB 请求体上限（`/import` 为 10 MB）。错误统一为 `{ ok: false, code, error, hint }`。
 
+`POST /retry` 在原地重开数据层：修好数据库文件（例如从 `backups/` 恢复）或装好依赖之后，**不需要重启 DSH**
+即可恢复。数据层仍不可用时返回 503 并附当前快照；已健康时幂等返回 200。面板在 `state !== "ready"`
+时显示「重新打开数据层」按钮，调的就是它。
+
 ```text
 GET  /status  /recent-memory  /config  /models/status
 GET  /memories  /rooms  /taxonomy  /graph/palace  /graph/tunnel
@@ -136,7 +166,8 @@ GET  /knowledge/stats  /knowledge/entities  /knowledge/query  /knowledge/timelin
 GET  /knowledge/commits
 GET  /diary
 GET  /spaces  /embedding/status
-POST /search  /config
+GET  /backups
+POST /search  /config  /backups  /retry
 POST /knowledge/entity  /knowledge/triple  /knowledge/invalidate
 GET  /export
 POST /import  /maintenance/vacuum  /reindex  /models/warmup

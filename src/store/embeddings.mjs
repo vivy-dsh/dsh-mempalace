@@ -151,7 +151,15 @@ export class EmbeddingService {
     try {
       return await withTimeout(promise, this.loadTimeoutMs, `${label}超时（${this.loadTimeoutMs}ms）`)
     } catch (error) {
-      if (error?.code === 'MODEL_LOAD_TIMEOUT') this.#recordFailure(errorField, retryField, error.message)
+      // A warmup timeout must not arm the retry backoff. `RETRY_AFTER_MS` is five minutes,
+      // and `#ensureRetry` rejects every ordinary embed call while it is armed — so giving up
+      // on an explicit warmup would disable semantic search for five minutes, which is the
+      // opposite of "超时只影响本次预热". The load itself keeps going; the caller just stops
+      // waiting for it, and the next embed call picks up the same in-flight promise.
+      if (error?.code === 'MODEL_LOAD_TIMEOUT') {
+        this[errorField] = error.message
+        this.logger.warn?.(`dsh-mempalace: ${error.message}（加载仍在后台继续，不进入退避）`)
+      }
       throw error
     }
   }
@@ -257,7 +265,10 @@ export class EmbeddingService {
         : 'disabled',
       model: this.modelName,
       topicModel: this.topicModel,
-      cacheDir: this.cacheDir,
+      // null, never undefined: this object crosses a lossless-JSON boundary (tool
+      // output data and the HTTP status payload), where an absent cacheDir would
+      // otherwise invalidate the whole snapshot.
+      cacheDir: this.cacheDir ?? null,
       hfEndpoint: this.hfEndpoint || null,
       loadTimeoutMs: this.loadTimeoutMs,
       error: this.embedError,

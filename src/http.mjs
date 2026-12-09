@@ -47,11 +47,31 @@ function errorPayload(error) {
   }
 }
 
+/**
+ * Map a thrown error to an HTTP status.
+ *
+ * The distinction that matters to a caller is "your request is wrong" (4xx) versus "this
+ * service cannot serve you right now" (5xx). Everything used to fall through to 400, so a
+ * failed vector-table creation or an unreachable embedding endpoint told the caller to fix its
+ * own request — the wrong instruction, and one that makes a retry the last thing they try.
+ */
 function errorStatus(error) {
   if (error?.status) return error.status
-  if (error?.code === 'MEMPALACE_UNAVAILABLE') return 503
-  if (error?.code === 'MEMPALACE_SPACE_MISSING') return 503
-  if (error?.code === 'INVALID_ARGS') return 400
+  const code = String(error?.code ?? '')
+  // The dependency behind us is unreachable or broken: retrying later may succeed.
+  if (code === 'MEMPALACE_UNAVAILABLE'
+    || code === 'MEMPALACE_SPACE_MISSING'
+    || code === 'MEMPALACE_SPACE_CREATE_FAILED'
+    || code === 'MEMPALACE_EMBEDDING_UNAVAILABLE'
+    || code === 'MEMPALACE_EMBEDDING_NETWORK'
+    || code === 'MEMPALACE_EMBEDDING_HTTP'
+    || code === 'MEMPALACE_EMBEDDING_TIMEOUT'
+    // A vector whose width does not match the active space is a model/configuration fault, not
+    // something the caller can fix by editing their request.
+    || code === 'MEMPALACE_SPACE_MISMATCH') {
+    return 503
+  }
+  // Everything else is a request the caller can correct.
   return 400
 }
 
@@ -270,6 +290,26 @@ export function registerMempalaceHttp(ctx, service) {
           const body = await readBody(req, IMPORT_BODY_LIMIT)
           const payload = body?.payload ?? body
           return send(res, 200, { ok: true, summary: await service.importAll(payload) })
+        }
+        if (route === '/retry' && req.method === 'POST') {
+          if (!requireJson(req, fail)) return
+          await readBody(req)
+          // Recovery without a restart: the data layer can be reopened after the user
+          // repairs the file (e.g. restores a snapshot) or installs missing dependencies.
+          try {
+            await service.retry()
+          } catch (error) {
+            return send(res, 503, { ok: false, snapshot: await service.statusSnapshot(), ...errorPayload(error) })
+          }
+          return send(res, 200, { ok: true, snapshot: await service.statusSnapshot() })
+        }
+        if (route === '/backups' && req.method === 'GET') {
+          return send(res, 200, { ok: true, ...await service.listBackups() })
+        }
+        if (route === '/backups' && req.method === 'POST') {
+          if (!requireJson(req, fail)) return
+          await readBody(req)
+          return send(res, 200, { ok: true, backup: await service.backup() })
         }
         if (route === '/maintenance/vacuum' && req.method === 'POST') {
           if (!requireJson(req, fail)) return

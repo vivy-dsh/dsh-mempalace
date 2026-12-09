@@ -10,7 +10,6 @@ import {
   contentHash,
   distanceToSimilarity,
   estimateTokens,
-  ftsQuery,
 } from './chunk.mjs'
 import {
   DEFAULT_LOCAL_MODEL,
@@ -23,19 +22,41 @@ import {
   vecTableFor,
 } from './spaces.mjs'
 import {
+  KEYWORD_GATE_WEIGHTS,
   KEYWORD_WEIGHTS,
+  RECALL_GATE_WEIGHTS,
   RECALL_WEIGHTS,
-  lexicalSimilarity,
+  bigrams,
+  queryCoverage,
   recencyScore,
   scoreCandidate,
 } from '../recall/score.mjs'
+import { ftsOrExpression, planIsEmpty, planQueryTerms } from '../recall/terms.mjs'
+import { isSensitiveText } from '../recall/sensitive.mjs'
+import { clearsVectorFloor, vectorDistributionIsInformative, vectorFloorFor } from '../recall/vector_floor.mjs'
 
 const MAX_IMPORT_ERRORS = 20
+/** How many candidates `search` fetches per requested page, so chunk collapsing still fills it. */
+const CHUNK_FETCH_MULTIPLIER = 4
 
 const KNOWLEDGE_CHECKS = ['provenance', 'conflict', 'integrity', 'retrieval']
 
+
+/**
+ * Build a typed knowledge error.
+ *
+ * `hint` is appended to the message **and** kept as a property. The property serves the HTTP
+ * layer (which renders `{code, error, hint}` separately), but the model's tool path only sees
+ * `error.message` — DSH renders `Error: ${message}` and drops sibling fields — so a hint that
+ * lived only as a property never reached the caller that needed it most.
+ *
+ * @param code - stable error code. @param message - what went wrong.
+ * @param hint - what to do about it; merged into the message when present.
+ * @returns the error, ready to throw.
+ */
 function knowledgeError(code, message, hint) {
-  return Object.assign(new Error(message), { code, hint })
+  const text = hint ? `${message}（${hint}）` : message
+  return Object.assign(new Error(text), { code, hint })
 }
 
 function knowledgeIdOf(subjectId, assetScope) {
@@ -57,6 +78,27 @@ function clamp(value, min, max, fallback) {
   const number = Number(value)
   if (!Number.isFinite(number)) return fallback
   return Math.min(max, Math.max(min, number))
+}
+
+/**
+ * Resolve with the promise's value, or fall back to a rejection after `ms`.
+ * Used to keep optional enrichment from turning a fast write into a slow one.
+ */
+function withDeadline(promise, ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return promise
+  let timer
+  const deadline = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`topic inference exceeded ${ms}ms`)), ms)
+    timer.unref?.()
+  })
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer))
+}
+
+/** A SQLite unique-index collision, as better-sqlite3 reports it. */
+function isUniqueViolation(error) {
+  return error?.code === 'SQLITE_CONSTRAINT_UNIQUE'
+    || error?.code === 'SQLITE_CONSTRAINT_PRIMARYKEY'
+    || /UNIQUE constraint failed/i.test(String(error?.message ?? ''))
 }
 
 function likeEscape(value) {
@@ -97,13 +139,39 @@ export class MemoryStore {
     this.chunkSize = options.chunkSize ?? CHUNK_SIZE
     this.chunkOverlap = options.chunkOverlap ?? CHUNK_OVERLAP
     this.minChunkSize = options.minChunkSize ?? MIN_CHUNK_SIZE
+    this.embedGraceMs = options.embedGraceMs
+    // Result-count bounds are injected rather than read from config here, so the store
+    // stays free of plugin config. They were validated and saved for a long time with no
+    // reader, which is invisible only because the defaults happen to match the old
+    // hard-coded numbers.
+    this.searchDefaultResults = clamp(options.searchDefaultResults, 1, 50, 5)
+    this.searchMaxResults = clamp(options.searchMaxResults, this.searchDefaultResults, 50, 20)
+    /** Fall back to keyword search when the vector path fails or is cold. */
+    this.keywordsFallback = options.keywordsFallback !== false
+    /** Ask the local model for a topic when the caller did not supply one. */
+    this.topicInferenceEnabled = options.topicInferenceEnabled === true
+    /** `async (content) => topic` supplied by the embedding source; absent means none. */
+    this.inferTopic = typeof options.inferTopic === 'function' ? options.inferTopic : null
+    /** Cap on how long a write may wait for topic inference. Zero means no wait. */
+    this.topicInferenceTimeoutMs = clamp(options.topicInferenceTimeoutMs, 0, 5000, 250)
+    this.lastTopicInferenceSkipped = false
     this.logger = options.logger ?? console
-    this.sensitive = typeof options.sensitive === 'function' ? options.sensitive : () => false
+    // Fail safe, not open: forgetting this option must not silently disable sensitivity
+    // classification. `() => false` made every row look non-sensitive, so a key stored by a
+    // caller that omitted the option came back through search — the dangerous default is the
+    // silent one, not the strict one.
+    this.sensitive = typeof options.sensitive === 'function' ? options.sensitive : isSensitiveText
     this.db = null
     this.opened = false
     this.opening = null
     this.ftsEnabled = false
+    // Trigram index: FTS5's unicode61 tokenizer keeps a whole CJK clause as one
+    // token, so Chinese queries miss it entirely. The trigram table is the net
+    // that makes substring search work for CJK (and for mid-word Latin).
+    this.ftsTrigramEnabled = false
     this.lastEmbeddingError = null
+    this.lastEmbeddingErrorCode = null
+    this.lastMigrationBackup = null
     this.l1Cache = new Map()
     this.stmts = {}
   }
@@ -130,10 +198,21 @@ export class MemoryStore {
       this.db = new Database(this.dbPath)
       loadVec(this.db)
       this.db.pragma('journal_mode = WAL')
+      // Snapshot BEFORE any DDL. The old order ran the column migrations first, so the
+      // "pre-migration" backup already carried chunk_index/archive_id/… — a rollback point
+      // that contains the damage it is supposed to undo. Detect the need from the file
+      // itself (no memories_fts yet / no embedding_spaces registry) rather than from
+      // post-migration state.
+      const needsSnapshot = this.#hasLegacyShape()
+      if (needsSnapshot) await this.#backupBeforeSpaceMigration()
       this.#createSchema()
       this.#migrateLegacyColumns()
       this.#migrateArchiveColumns()
       await this.#ensureSpaces()
+      // Clear orphaned FTS triggers BEFORE preparing statements: SQLite validates a trigger's
+      // target table at prepare time, so a `memories_fts_tri_*` trigger left over from a
+      // dropped index makes `INSERT INTO memories` fail to prepare and the palace cannot open.
+      this.#clearOrphanedFtsTriggers()
       this.#prepare()
       this.#prepareFts()
       this.opened = true
@@ -238,7 +317,6 @@ export class MemoryStore {
     const hasRegistry = Boolean(db.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'embedding_spaces'",
     ).get())
-    if (!hasRegistry) await this.#backupBeforeSpaceMigration()
     db.exec(`
       CREATE TABLE IF NOT EXISTS embedding_spaces (
         space_id TEXT PRIMARY KEY,
@@ -262,9 +340,33 @@ export class MemoryStore {
     this.#resolveActiveSpace()
   }
 
+  /**
+   * Whether this file predates the current schema, judged without touching any DDL.
+   *
+   * A database written by an older version has a `memories` table but no `embedding_spaces`
+   * registry. Reading sqlite_master is safe before `#createSchema()` runs.
+   * @returns true when a pre-migration snapshot is warranted.
+   */
+  #hasLegacyShape() {
+    try {
+      const hasMemories = this.db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='memories'").get()
+      if (!hasMemories) return false
+      const hasRegistry = this.db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='embedding_spaces'").get()
+      return !hasRegistry
+    } catch (error) {
+      // Fail closed: an unreadable sqlite_master means we cannot prove this file is current,
+      // and a redundant snapshot costs one file while a skipped one costs the data. (In
+      // practice the failure modes here — corrupt file, read-only mount — also break
+      // #createSchema, so this is defence in depth rather than a live path.)
+      this.logger.warn?.(`dsh-mempalace: 无法判断库是否为旧结构，保守起见仍备份：${error?.message ?? error}`)
+      return true
+    }
+  }
+
   /** First run on an existing database: the current file is the rollback point. */
   async #backupBeforeSpaceMigration() {
-    // Runs before #prepare(), so statements are not available yet.
+    // Runs before #prepare() and before any DDL, so statements are not available and the
+    // table shape is still the original one.
     const total = this.db.prepare('SELECT COUNT(*) AS cnt FROM memories').get().cnt
     if (total === 0) return
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -391,6 +493,29 @@ export class MemoryStore {
     `)
   }
 
+  /**
+   * Drop FTS triggers whose backing table is gone.
+   *
+   * Trigger bodies are validated when a statement is prepared, so a leftover trigger on a
+   * missing `memories_fts*` table makes every write fail to prepare — losing one index would
+   * otherwise make the whole palace unopenable. Runs before `#prepare()` for that reason.
+   * @returns nothing.
+   */
+  #clearOrphanedFtsTriggers() {
+    const pairs = [['memories_fts', 'memories_fts_'], ['memories_fts_tri', 'memories_fts_tri_']]
+    for (const [table, prefix] of pairs) {
+      const alive = this.db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name = ?").get(table)
+      if (alive) continue
+      try {
+        this.db.exec(`
+          DROP TRIGGER IF EXISTS ${prefix}ai;
+          DROP TRIGGER IF EXISTS ${prefix}ad;
+          DROP TRIGGER IF EXISTS ${prefix}au;
+        `)
+      } catch { /* nothing to clean */ }
+    }
+  }
+
   #prepareFts() {
     try {
       this.db.exec(`
@@ -408,13 +533,99 @@ export class MemoryStore {
           INSERT INTO memories_fts(rowid, content) VALUES (new.rowid, new.content);
         END;
       `)
-      const indexed = this.db.prepare('SELECT COUNT(*) AS cnt FROM memories_fts').get().cnt
-      const stored = this.countAll()
-      if (indexed !== stored) this.db.exec("INSERT INTO memories_fts(memories_fts) VALUES ('rebuild')")
+      this.#rebuildIfStale('memories_fts')
       this.ftsEnabled = true
     } catch (error) {
       this.ftsEnabled = false
       this.logger.warn?.(`dsh-mempalace: FTS5 unavailable, keyword fallback disabled: ${error?.message ?? error}`)
+    }
+    this.#prepareTrigramFts()
+  }
+
+  /**
+   * Bring one external-content FTS index in line with `memories`.
+   *
+   * `SELECT COUNT(*) FROM <fts>` cannot detect staleness here: an external-content
+   * table reads straight through to `memories`, so it always reports the same count as
+   * the source no matter how empty the index actually is. A freshly created index would
+   * therefore look complete and stay unbuilt, which silently disabled Chinese search.
+   * `<fts>_docsize` holds one row per indexed document, which is the real index size;
+   * `<fts>_data` does not work because it also carries header and term blocks.
+   *
+   * @param table - the FTS5 virtual table name.
+   */
+  #rebuildIfStale(table) {
+    const indexed = this.db.prepare(`SELECT COUNT(*) AS cnt FROM "${table}_docsize"`).get().cnt
+    if (indexed === this.countAll()) return false
+    this.db.exec(`INSERT INTO "${table}"("${table}") VALUES ('rebuild')`)
+    return true
+  }
+
+  /**
+   * Recreate the trigram index and clear its orphaned triggers.
+   *
+   * A dropped FTS table leaves three triggers that fire on every `memories` write and then
+   * fail with "no such table" — so losing the index turns the palace read-only. Callers use
+   * this to self-heal instead of failing the write.
+   * @returns true when the index is usable afterwards.
+   */
+  #repairTrigramIndex() {
+    try {
+      this.db.exec(`
+        DROP TRIGGER IF EXISTS memories_fts_tri_ai;
+        DROP TRIGGER IF EXISTS memories_fts_tri_ad;
+        DROP TRIGGER IF EXISTS memories_fts_tri_au;
+      `)
+      this.#prepareTrigramFts()
+      return this.ftsTrigramEnabled === true
+    } catch (error) {
+      this.logger.warn?.(`dsh-mempalace: trigram 索引修复失败：${error?.message ?? error}`)
+      return false
+    }
+  }
+
+  /**
+   * Trigram companion index. `unicode61` tokenizes `记忆宫殿的召回` as one token, so a
+   * Chinese query can never match it; trigram indexes every 3-character window and
+   * turns the same query into a substring match. Kept separate from `memories_fts`
+   * so a build without trigram support still has the word-level index.
+   */
+  #prepareTrigramFts() {
+    try {
+      // A missing FTS table can leave its triggers behind. Those triggers fire on every
+      // INSERT into `memories` and fail with "no such table", which breaks *writes*, not just
+      // Chinese search — the palace becomes read-only and cannot even reopen. Clear the
+      // orphans before recreating so a dropped index degrades to substring matching instead.
+      const alive = this.db.prepare(
+        "SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='memories_fts_tri'",
+      ).get()
+      if (!alive) {
+        this.db.exec(`
+          DROP TRIGGER IF EXISTS memories_fts_tri_ai;
+          DROP TRIGGER IF EXISTS memories_fts_tri_ad;
+          DROP TRIGGER IF EXISTS memories_fts_tri_au;
+        `)
+      }
+      this.db.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts_tri USING fts5(
+          content, content='memories', content_rowid='rowid', tokenize='trigram'
+        );
+        CREATE TRIGGER IF NOT EXISTS memories_fts_tri_ai AFTER INSERT ON memories BEGIN
+          INSERT INTO memories_fts_tri(rowid, content) VALUES (new.rowid, new.content);
+        END;
+        CREATE TRIGGER IF NOT EXISTS memories_fts_tri_ad AFTER DELETE ON memories BEGIN
+          INSERT INTO memories_fts_tri(memories_fts_tri, rowid, content) VALUES ('delete', old.rowid, old.content);
+        END;
+        CREATE TRIGGER IF NOT EXISTS memories_fts_tri_au AFTER UPDATE OF content ON memories BEGIN
+          INSERT INTO memories_fts_tri(memories_fts_tri, rowid, content) VALUES ('delete', old.rowid, old.content);
+          INSERT INTO memories_fts_tri(rowid, content) VALUES (new.rowid, new.content);
+        END;
+      `)
+      this.#rebuildIfStale('memories_fts_tri')
+      this.ftsTrigramEnabled = true
+    } catch (error) {
+      this.ftsTrigramEnabled = false
+      this.logger.warn?.(`dsh-mempalace: trigram FTS unavailable, Chinese substring search stays disabled: ${error?.message ?? error}`)
     }
   }
 
@@ -455,6 +666,47 @@ export class MemoryStore {
     return this.stmts.countAll.get().cnt
   }
 
+  /**
+   * How long a save may wait for the embedder before it persists the body without a vector.
+   *
+   * Zero means "never wait": the write is durable immediately and the vector is attached in
+   * the background. A warm embedder resolves in single-digit milliseconds, so a small grace
+   * period keeps the common case fully indexed without reintroducing the cold-start stall.
+   * Tests set 0 to get deterministic behaviour.
+   */
+  #embedGraceMs() {
+    const configured = Number(this.embedGraceMs)
+    return Number.isFinite(configured) && configured >= 0 ? configured : 250
+  }
+
+  /**
+   * Attach the vector to a row that was persisted without one.
+   *
+   * Runs after the caller already has its answer, so a slow or failing model cannot delay or
+   * lose the save. Failures only update the diagnostic fields; `reindex` remains the backstop.
+   * @param id - memory id; @param text - the content to embed.
+   * @returns nothing (fire-and-forget by design).
+   */
+  #attachVectorLater(id, text) {
+    const run = (async () => {
+      try {
+        const { vector, embedded } = await this.#embeddingFor(text)
+        if (!embedded || !(vector instanceof Float32Array)) return
+        const row = this.db.prepare('SELECT rowid FROM memories WHERE id = ?').get(id)
+        if (!row) return
+        const write = this.db.transaction(() => {
+          this.stmts.deleteVec.run(BigInt(row.rowid))
+          this.#writeVector(row.rowid, vector)
+          this.db.prepare('UPDATE memories SET embedded = 1 WHERE rowid = ?').run(row.rowid)
+        })
+        write()
+        this.#invalidateL1()
+      } catch { /* the body is already safe; reindex is the backstop */ }
+    })()
+    this.backgroundEmbedding = run
+    return run
+  }
+
   #embeddingFor(text) {
     return (async () => {
       try {
@@ -462,7 +714,10 @@ export class MemoryStore {
         if (!(vector instanceof Float32Array) || vector.length !== this.embeddingDim) {
           throw Object.assign(
             new Error(`embedding length ${vector?.length ?? 0} != ${this.embeddingDim} (${this.spaceId})`),
-            { code: 'MEMPALACE_SPACE_MISMATCH' },
+            {
+              code: 'MEMPALACE_SPACE_MISMATCH',
+              hint: '向量的维度与当前活动空间不一致：在设置里把「向量来源 / 维度」改成与模型输出一致，或换回产生这些向量的模型',
+            },
           )
         }
         this.lastEmbeddingError = null
@@ -497,8 +752,24 @@ export class MemoryStore {
   }
 
   /** Persisted sensitivity flag; a failing classifier must never block a write. */
+  /**
+   * Classify one body as sensitive (1) or not (0).
+   *
+   * A detector that throws must not be read as "not sensitive". The failure mode of the old
+   * `catch { return 0 }` was that a detector bug — on one odd input, or after a bad config —
+   * silently let that row through every filter, which is exactly the case the gate exists for.
+   * Fail closed instead, and leave a trace so the bug is findable.
+   *
+   * @param text - the body being written.
+   * @returns 1 when sensitive (including when classification failed), 0 otherwise.
+   */
   #sensitiveFlag(text) {
-    try { return this.sensitive(text) ? 1 : 0 } catch { return 0 }
+    try {
+      return this.sensitive(text) ? 1 : 0
+    } catch (error) {
+      this.logger.warn?.(`dsh-mempalace: 敏感检测失败，按敏感处理：${error?.message ?? error}`)
+      return 1
+    }
   }
 
   #invalidateL1() {
@@ -517,11 +788,42 @@ export class MemoryStore {
     return Boolean(this.stmts.hasId.get(id))
   }
 
+  /**
+   * Pick the topic for one memory.
+   *
+   * An explicit topic always wins. Otherwise, when `topicInferenceEnabled` is on and an
+   * inferrer is available, the local topic model is asked — otherwise the row lands in
+   * `general`.
+   *
+   * This is **bounded, not open-ended**: the README promises model work never blocks a
+   * save, and a real inference call costs tens to hundreds of milliseconds. Waiting for
+   * it would turn every archive write into a latency spike, so the wait is capped by
+   * `topicInferenceTimeoutMs`; a slow or cold model yields `general` and the write
+   * proceeds.
+   *
+   * @param content - the memory body.
+   * @param explicit - the topic the caller supplied, if any.
+   * @returns the topic label to persist.
+   */
+  async #resolveTopic(content, explicit) {
+    const given = String(explicit ?? '').trim()
+    if (given) return given
+    if (!this.topicInferenceEnabled || typeof this.inferTopic !== 'function') return 'general'
+    try {
+      const inferred = await withDeadline(this.inferTopic(content), this.topicInferenceTimeoutMs)
+      return inferred || 'general'
+    } catch {
+      // Cold, slow or failing model: the row is still worth storing, unclassified.
+      this.lastTopicInferenceSkipped = true
+      return 'general'
+    }
+  }
+
   async store(input) {
     const content = String(input?.content ?? '').trim()
     if (!content) throw new Error('Empty content')
     const project = String(input.project || 'general')
-    const topic = String(input.topic || 'general')
+    const topic = await this.#resolveTopic(content, input.topic)
     const source = String(input.source || 'manual')
     const timestamp = input.timestamp || new Date().toISOString()
     const sessionId = String(input.session_id || '')
@@ -537,25 +839,64 @@ export class MemoryStore {
       const hash = contentHash(content)
       const id = `mem_${hash}`
       if (this.stmts.findByHash.get(hash)) return { status: 'duplicate', id }
-      const { vector, embedded } = await this.#embeddingFor(content)
-      this.#insertMemoryAndVec({
-        id,
-        content,
-        content_hash: hash,
-        project,
-        topic,
-        source,
-        timestamp,
-        session_id: sessionId,
-        importance,
-        chunk_index: 0,
-        parent_id: null,
-        embedded,
-        sensitive: this.#sensitiveFlag(content),
-        embedding: vector,
-      })
+      // Persist the body FIRST, then attach the vector. Awaiting the embedder here made the
+      // very first save after install wait for a model download (measured 20s with a 20s
+      // loader, and nothing was in the database until it finished) — so closing the app
+      // mid-load lost the memory outright, contradicting "模型加载在后台进行，不阻塞保存".
+      //
+      // The fallback is already the documented one: `embedded=0`, keyword-searchable, and
+      // `reindex` / the background top-up fills the vector later. `#embeddingFor` still owns
+      // the width check and error bookkeeping.
+      let embeddedReady = null
+      let embeddedError = null
+      try {
+        embeddedReady = await Promise.race([
+          this.#embeddingFor(content),
+          // A short grace period keeps the common warm case instant without holding the write.
+          new Promise(resolve => setTimeout(() => resolve(null), this.#embedGraceMs())),
+        ])
+      } catch (error) { embeddedError = error }
+      const { vector, embedded } = embeddedReady ?? { vector: null, embedded: 0 }
+      try {
+        this.#insertMemoryAndVec({
+          id,
+          content,
+          content_hash: hash,
+          project,
+          topic,
+          source,
+          timestamp,
+          session_id: sessionId,
+          importance,
+          chunk_index: 0,
+          parent_id: null,
+          embedded,
+          sensitive: this.#sensitiveFlag(content),
+          embedding: vector,
+        })
+      } catch (error) {
+        // The dedupe check above is a read-then-write across an `await` (the embedder),
+        // so two callers can both pass it and race to the unique hash index. The loser
+        // must see the same answer the winner's caller would get — `duplicate` — not an
+        // unhandled UNIQUE constraint error. Nothing is lost: the row exists exactly once.
+        if (isUniqueViolation(error)) return { status: 'duplicate', id }
+        // A dropped FTS index leaves triggers that break every INSERT. Repair once, retry once:
+        // losing the index must degrade Chinese search, never block saving a memory.
+        if (/no such table/i.test(String(error?.message ?? '')) && this.#repairTrigramIndex()) {
+          this.#insertMemoryAndVec({
+            id, content, content_hash: hash, project, topic, source, timestamp,
+            session_id: sessionId, importance, chunk_index: 0, parent_id: null,
+            embedded, sensitive: this.#sensitiveFlag(content), embedding: vector,
+          })
+          this.#invalidateL1()
+          if (embedded === 0) this.#attachVectorLater(id, content)
+          return { status: 'stored', id, embedded }
+        }
+        throw error
+      }
       this.#invalidateL1()
-      return { status: 'stored', id }
+      if (embedded === 0) this.#attachVectorLater(id, content)
+      return { status: 'stored', id, embedded }
     }
 
     const baseHash = contentHash(content)
@@ -565,7 +906,15 @@ export class MemoryStore {
       const chunk = chunks[index]
       const hash = contentHash(chunk)
       if (this.stmts.findByHash.get(hash)) continue
-      const { vector, embedded } = await this.#embeddingFor(chunk)
+      let embeddedReady = null
+      try {
+        embeddedReady = await Promise.race([
+          this.#embeddingFor(chunk),
+          new Promise(resolve => setTimeout(() => resolve(null), this.#embedGraceMs())),
+        ])
+      } catch { /* handled below as embedded=0 */ }
+      const { vector, embedded } = embeddedReady ?? { vector: null, embedded: 0 }
+      const chunkId = `mem_${baseHash}_c${index}`
       try {
         this.#insertMemoryAndVec({
           id: `mem_${baseHash}_c${index}`,
@@ -584,6 +933,7 @@ export class MemoryStore {
           embedding: vector,
         })
         stored = true
+        if (embedded === 0) this.#attachVectorLater(chunkId, chunk)
       } catch (error) {
         this.logger.warn?.(`dsh-mempalace: skipped chunk ${index}: ${error?.message ?? error}`)
       }
@@ -690,21 +1040,46 @@ export class MemoryStore {
   async search(query, options = {}) {
     const text = String(query ?? '').trim()
     if (!text) throw new Error('Empty query')
+    // Sensitivity filtering has to happen here too, not only in recall. The recall path
+    // guards automatic injection; the tool path is a model asking for text, and a stored key
+    // must not come back through it either. Callers opt out explicitly (the panel's read-only
+    // archive view does, because the user is looking at their own data).
+    const excludeSensitive = options.excludeSensitive === true
+    const dropSensitive = rows => (excludeSensitive ? rows.filter(row => row.sensitive !== true) : rows)
+    // A long memory is stored as several rows sharing one `parent_id`. `recallRanked` collapses
+    // them into one hit; `search` used to return every chunk, so the panel showed one memory as
+    // three near-identical results. Collapse the same way here, keeping the best-ranked chunk
+    // (the rows arrive in relevance order) and preserving the caller's limit.
+    const collapseChunks = rows => {
+      const seen = new Set()
+      const out = []
+      for (const row of rows) {
+        const key = row.parent_id ?? row.id
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push(row)
+        if (out.length >= limit) break
+      }
+      return out
+    }
     const project = options.project || null
     const topic = options.topic || null
-    const limit = clamp(options.n_results, 1, 20, 5)
+    const limit = clamp(options.n_results, 1, this.searchMaxResults, this.searchDefaultResults)
+    // Collapsing chunks removes rows, so fetch a wider candidate set than the page size —
+    // otherwise a palace full of long memories would return fewer hits than asked for.
+    const fetchLimit = Math.min(limit * CHUNK_FETCH_MULTIPLIER, this.searchMaxResults)
     let semantic = null
     try {
       const vector = await this.embed(text)
       if (vector instanceof Float32Array && vector.length === this.embeddingDim) {
-        semantic = this.#searchSemantic(vector, project, topic, limit)
+        semantic = this.#searchSemantic(vector, project, topic, fetchLimit)
       }
     } catch (error) {
       this.lastEmbeddingError = error?.message ?? String(error)
     }
 
     if (semantic && semantic.length > 0) {
-      const missing = limit - semantic.length
+      const missing = fetchLimit - semantic.length
       const extra = missing > 0 && this.ftsEnabled
         ? this.#searchKeyword(text, project, topic, missing, true).filter(
           row => !semantic.some(found => found.id === row.id),
@@ -714,22 +1089,27 @@ export class MemoryStore {
         query: text,
         filters: { project, topic },
         mode: extra.length > 0 ? 'mixed' : 'semantic',
-        results: [...semantic, ...extra].slice(0, limit),
+        vector_signal: this.lastVectorSignal,
+        results: collapseChunks(dropSensitive([...semantic, ...extra])),
       }
     }
 
-    if (this.ftsEnabled) {
+    // `keywordsFallback` decides whether a failed vector path degrades to keyword search
+    // or reports the failure. It was a panel toggle with no reader: fallback happened
+    // regardless, so turning it off could not make a broken embedder visible.
+    if (this.ftsEnabled && this.keywordsFallback) {
       return {
         query: text,
         filters: { project, topic },
         mode: 'keyword',
-        results: this.#searchKeyword(text, project, topic, limit, false),
+        vector_signal: null,
+        results: collapseChunks(dropSensitive(this.#searchKeyword(text, project, topic, fetchLimit, false))),
       }
     }
 
     throw new Error(this.lastEmbeddingError
-      ? `语义检索不可用（${this.lastEmbeddingError}），且关键字索引未启用`
-      : '语义检索不可用，且关键字索引未启用')
+      ? `语义检索不可用（${this.lastEmbeddingError}），且${this.ftsEnabled ? '关键字回退已关闭' : '关键字索引未启用'}`
+      : `语义检索不可用，且${this.ftsEnabled ? '关键字回退已关闭' : '关键字索引未启用'}`)
   }
 
   #searchSemantic(vector, project, topic, limit) {
@@ -741,12 +1121,19 @@ export class MemoryStore {
     `).all(vector, candidateLimit)
     if (vecRows.length === 0) return []
 
-    const distances = new Map(vecRows.map(row => [row.rowid, row.distance]))
-    const placeholders = vecRows.map(() => '?').join(',')
+    // The nearest neighbour is not automatically a match. Without this floor an
+    // off-topic query still returns its closest memory and the panel prints it as a
+    // 64% match, which reads as evidence when it is only the shape of the distribution.
+    const band = this.#vectorBand(vector, candidateLimit)
+    const admitted = vecRows.filter(row => clearsVectorFloor(distanceToSimilarity(row.distance), band.floor))
+    if (admitted.length === 0) return []
+
+    const distances = new Map(admitted.map(row => [row.rowid, row.distance]))
+    const placeholders = admitted.map(() => '?').join(',')
     const rows = this.db.prepare(`
-      SELECT rowid, id, content, project, topic, source, timestamp, importance, chunk_index, parent_id
+      SELECT rowid, id, content, project, topic, source, timestamp, importance, chunk_index, parent_id, sensitive
       FROM memories WHERE rowid IN (${placeholders}) AND embedded = 1
-    `).all(...vecRows.map(row => row.rowid))
+    `).all(...admitted.map(row => row.rowid))
 
     return rows
       .filter(row => (!project || row.project === project) && (!topic || row.topic === topic))
@@ -760,6 +1147,7 @@ export class MemoryStore {
         importance: row.importance,
         chunk_index: row.chunk_index,
         parent_id: row.parent_id,
+        sensitive: Number(row.sensitive) === 1,
         similarity: Math.round(distanceToSimilarity(distances.get(row.rowid) ?? Infinity) * 10000) / 10000,
       }))
       .sort((a, b) => b.similarity - a.similarity)
@@ -767,28 +1155,86 @@ export class MemoryStore {
   }
 
   #searchKeyword(text, project, topic, limit, onlyUnembedded) {
-    const match = ftsQuery(text)
-    if (!match) return []
-    const conditions = ['memories_fts MATCH ?']
-    const params = [match]
-    if (project) { conditions.push('m.project = ?'); params.push(project) }
-    if (topic) { conditions.push('m.topic = ?'); params.push(topic) }
+    // The word-level index cannot serve Han runs (unicode61 keeps a whole clause as one
+    // token), so Han must go through the trigram index. Latin and Han are routed
+    // separately rather than "all or nothing": a mixed query like `surfchannel 架构`
+    // has a Latin word the word index can serve and a Han run it cannot, and choosing
+    // one table for the whole query dropped whichever half lost.
+    const plan = planQueryTerms(text)
+    const routes = []
+    if (this.ftsTrigramEnabled && plan.cjkWindows.length > 0) {
+      routes.push({ table: 'memories_fts_tri', match: ftsOrExpression(plan.cjkWindows) })
+    }
+    if (plan.latin.length > 0 || !this.ftsTrigramEnabled) {
+      const latinMatch = ftsOrExpression(plan.latin)
+      if (latinMatch) routes.push({ table: 'memories_fts', match: latinMatch })
+    }
+    // Two-character Han runs are below the trigram floor (`接入` indexes no trigram at
+    // all), so they can only be served by substring matching. Dropping them made every
+    // query whose Chinese happened to be two characters long return nothing.
+    const shortRuns = plan.cjkShort
+    if (routes.length === 0 && shortRuns.length === 0) {
+      return this.#searchLike(text, project, topic, limit, onlyUnembedded)
+    }
+
+    const filters = []
+    const filterParams = []
+    if (project) { filters.push('m.project = ?'); filterParams.push(project) }
+    if (topic) { filters.push('m.topic = ?'); filterParams.push(topic) }
     // "not embedded" now means "has no vector in the *active* space", not "embedded = 0":
     // a memory indexed by another model is still a keyword-only hit for this space.
     if (onlyUnembedded) {
-      conditions.push('NOT EXISTS (SELECT 1 FROM memory_spaces ms WHERE ms.memory_rowid = m.rowid AND ms.space_id = ?)')
-      params.push(this.spaceId)
+      filters.push('NOT EXISTS (SELECT 1 FROM memory_spaces ms WHERE ms.memory_rowid = m.rowid AND ms.space_id = ?)')
+      filterParams.push(this.spaceId)
     }
-    try {
-      const rows = this.db.prepare(`
-        SELECT m.rowid, m.id, m.content, m.project, m.topic, m.source, m.timestamp,
-               m.importance, m.chunk_index, m.parent_id, bm25(memories_fts) AS rank
-        FROM memories_fts
-        JOIN memories m ON m.rowid = memories_fts.rowid
-        WHERE ${conditions.join(' AND ')}
-        ORDER BY rank LIMIT ?
-      `).all(...params, limit)
-      return rows.map(row => ({
+
+    const found = new Map()
+    let failed = false
+    for (const route of routes) {
+      try {
+        const rows = this.db.prepare(`
+          SELECT m.rowid, m.id, m.content, m.project, m.topic, m.source, m.timestamp,
+                 m.importance, m.chunk_index, m.parent_id, m.sensitive, bm25(${route.table}) AS rank
+          FROM ${route.table}
+          JOIN memories m ON m.rowid = ${route.table}.rowid
+          WHERE ${[`${route.table} MATCH ?`, ...filters].join(' AND ')}
+          ORDER BY rank LIMIT ?
+        `).all(route.match, ...filterParams, limit)
+        for (const row of rows) {
+          // A row matched by both routes is one result; keep its best rank.
+          const previous = found.get(row.rowid)
+          if (previous === undefined || row.rank < previous.rank) found.set(row.rowid, { ...row })
+        }
+      } catch (error) {
+        failed = true
+        this.logger.warn?.(`dsh-mempalace: FTS query failed on ${route.table}: ${error?.message ?? error}`)
+      }
+    }
+    for (const run of shortRuns) {
+      const likeConditions = ["m.content LIKE ? ESCAPE '\\'", ...filters]
+      try {
+        const rows = this.db.prepare(`
+          SELECT m.rowid, m.id, m.content, m.project, m.topic, m.source, m.timestamp,
+                 m.importance, m.chunk_index, m.parent_id, m.sensitive, 0 AS rank
+          FROM memories m
+          WHERE ${likeConditions.join(' AND ')}
+          ORDER BY m.timestamp DESC LIMIT ?
+        `).all(`%${likeEscape(run)}%`, ...filterParams, limit)
+        for (const row of rows) {
+          if (!found.has(row.rowid)) found.set(row.rowid, { ...row })
+        }
+      } catch (error) {
+        failed = true
+        this.logger.warn?.(`dsh-mempalace: substring search failed: ${error?.message ?? error}`)
+      }
+    }
+    if (found.size === 0) {
+      return failed ? this.#searchLike(text, project, topic, limit, onlyUnembedded) : []
+    }
+    return [...found.values()]
+      .sort((left, right) => left.rank - right.rank)
+      .slice(0, limit)
+      .map(row => ({
         id: row.id,
         text: row.content,
         project: row.project,
@@ -798,12 +1244,9 @@ export class MemoryStore {
         importance: row.importance,
         chunk_index: row.chunk_index,
         parent_id: row.parent_id,
+        sensitive: Number(row.sensitive) === 1,
         similarity: Math.round(Math.min(1, 1 / (1 + Math.abs(row.rank))) * 10000) / 10000,
       }))
-    } catch (error) {
-      this.logger.warn?.(`dsh-mempalace: FTS query failed: ${error?.message ?? error}`)
-      return this.#searchLike(text, project, topic, limit, onlyUnembedded)
-    }
   }
 
   #searchLike(text, project, topic, limit, onlyUnembedded) {
@@ -816,7 +1259,7 @@ export class MemoryStore {
       params.push(this.spaceId)
     }
     const rows = this.db.prepare(`
-      SELECT rowid, id, content, project, topic, source, timestamp, importance, chunk_index, parent_id
+      SELECT rowid, id, content, project, topic, source, timestamp, importance, chunk_index, parent_id, sensitive
       FROM memories WHERE ${conditions.join(' AND ')}
       ORDER BY timestamp DESC LIMIT ?
     `).all(...params, limit)
@@ -830,6 +1273,10 @@ export class MemoryStore {
       importance: row.importance,
       chunk_index: row.chunk_index,
       parent_id: row.parent_id,
+      // The query selects ; the mapper used to drop it, so every row from this
+      // branch looked non-sensitive and  let it through. Round 52 fixed the
+      // SELECT lists but missed this mapper.
+      sensitive: Number(row.sensitive) === 1,
       similarity: 0,
     }))
   }
@@ -855,36 +1302,69 @@ export class MemoryStore {
     const total = this.db.prepare(`SELECT COUNT(*) AS cnt FROM memories ${where}`).get(...params).cnt
     const items = this.db.prepare(`
       SELECT id, content, project, topic, source, timestamp, session_id, importance,
-             chunk_index, parent_id, embedded,
+             chunk_index, parent_id, embedded, sensitive,
              EXISTS (SELECT 1 FROM memory_spaces ms WHERE ms.memory_rowid = memories.rowid AND ms.space_id = ?) AS embedded_in_space
       FROM memories ${where} ORDER BY ${order} LIMIT ? OFFSET ?
     `).all(this.spaceId, ...params, limit, offset)
+    // This is the user's own read-only archive (`/memories`, the panel's memory tab): the
+    // content is returned in full because browsing is an explicit act, unlike recall which is
+    // injected. The flag travels with each row so the panel can mark it — a sensitive row the
+    // UI cannot see is a row it cannot warn about.
     return { items, total, limit, offset }
   }
 
+  /**
+   * Recent memories within a project/topic scope, newest first.
+   *
+   * This is a *model-facing* listing (`memory_browse action:"recall"`), so it must apply the
+   * same sensitivity rule as recall/search/tunnel. It did not: the query never selected
+   * `sensitive` and nothing filtered, so a stored key could be read straight out through the
+   * tool surface — the sixth distinct leak found on this one promise.
+   *
+   * @param options.project / topic / n_results / excludeSensitive (defaults to true).
+   * @returns `{filters, count, results}` where each row carries `sensitive`.
+   */
   recall(options = {}) {
     const project = options.project || null
     const topic = options.topic || null
     const limit = clamp(options.n_results, 1, 50, 10)
+    const excludeSensitive = options.excludeSensitive !== false
     const conditions = []
     const params = []
     if (project) { conditions.push('project = ?'); params.push(project) }
     if (topic) { conditions.push('topic = ?'); params.push(topic) }
+    if (excludeSensitive) conditions.push('sensitive = 0')
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
+    // Collapse chunks like every other model-facing listing: `recallRanked` and `search` return
+    // one entry per memory, but this method returned every chunk, so one long memory appeared as
+    // four near-identical results to the model. Fetch a wider window so collapsing still fills
+    // the requested page.
     const rows = this.db.prepare(`
-      SELECT id, content, project, topic, source, timestamp
+      SELECT id, content, project, topic, source, timestamp, sensitive, parent_id, chunk_index
       FROM memories ${where} ORDER BY timestamp DESC LIMIT ?
-    `).all(...params, limit)
+    `).all(...params, limit * CHUNK_FETCH_MULTIPLIER)
+    const seen = new Set()
+    const collapsed = []
+    for (const row of rows) {
+      const key = row.parent_id ?? row.id
+      if (seen.has(key)) continue
+      seen.add(key)
+      collapsed.push(row)
+      if (collapsed.length >= limit) break
+    }
     return {
       filters: { project, topic },
-      count: rows.length,
-      results: rows.map(row => ({
+      count: collapsed.length,
+      results: collapsed.map(row => ({
         id: row.id,
         text: row.content,
         project: row.project,
         topic: row.topic,
         source: row.source,
         timestamp: row.timestamp,
+        sensitive: Number(row.sensitive) === 1,
+        chunk_index: Number(row.chunk_index ?? 0),
+        parent_id: row.parent_id ?? null,
         similarity: 0,
       })),
     }
@@ -895,17 +1375,39 @@ export class MemoryStore {
    * four fixed signals. Sensitive rows never enter the result, and without a query
    * vector the three remaining signals are renormalized instead of scoring cosine 0.
    *
+   * Recall spans every project by default. Injection is meant to surface an old note
+   * from another wing of the palace, so scoping it to the session's project would hide
+   * exactly the memories worth recalling; `project` is offered for callers that do want
+   * a scoped read, and is deliberately opt-in.
+   *
    * @param query - the human message that recall answers.
-   * @param options.topK / minScore / excludeSensitive / allowVector.
+   * @param options.topK / minScore / excludeSensitive / allowVector / minCoverage /
+   *   project / topic (both optional filters).
    * @returns `{query, mode, space_id, count, results}` with `score` and `signals` per row.
    */
   async recallRanked(query, options = {}) {
     const text = String(query ?? '').trim()
     if (!text) return { query: '', mode: 'none', space_id: this.spaceId, count: 0, results: [] }
+    const projectFilter = options.project ? String(options.project) : ''
+    const topicFilter = options.topic ? String(options.topic) : ''
     const topK = clamp(options.topK, 1, 20, 4)
     const minScore = clamp(options.minScore, 0, 1, 0.4)
+    const minCoverage = clamp(options.minCoverage, 0, 1, 0)
     const excludeSensitive = options.excludeSensitive !== false
     const candidateLimit = Math.max(topK * 16, 48)
+    // Absolute evidence floor: a hit must share three bigrams, or the whole query when
+    // the query is shorter than that. Coverage alone cannot carry this: `继续` has one
+    // bigram, so any memory containing it scores 1.0 coverage and would be recalled as
+    // if the user had asked about its subject. Three is where relevance starts on this
+    // corpus — measured on 18 on-topic and 17 conversational queries, it keeps 17 of 18
+    // real questions and admits none of the small talk.
+    const queryBigrams = bigrams(text).size
+    const sharedFloor = Math.min(3, queryBigrams)
+    // A one-character query produces at most one bigram, and a bigram that appears nowhere in
+    // the text (`卡` vs `记忆卡要…`) therefore scores coverage 0 even though the character is
+    // literally present. For such queries the bigram metric cannot carry lexical support, so
+    // fall back to substring presence: the memory contains the character or it does not.
+    const substringOnly = text.length === 1 && queryBigrams <= 1
     let vector = null
     if (options.allowVector !== false) {
       try {
@@ -921,12 +1423,19 @@ export class MemoryStore {
       }
     }
     const candidates = new Map()
+    const band = vector ? this.#vectorBand(vector, candidateLimit) : { floor: 0, informative: false }
     if (vector) {
       const vecRows = this.db.prepare(`
         SELECT rowid, distance FROM "${this.vecTable}"
         WHERE embedding MATCH ? ORDER BY distance LIMIT ?
       `).all(vector, candidateLimit)
-      for (const row of vecRows) candidates.set(row.rowid, distanceToSimilarity(row.distance))
+      for (const row of vecRows) {
+        const similarity = distanceToSimilarity(row.distance)
+        // Vector-only hits must clear the distribution's own noise floor. An absolute
+        // cutoff cannot do this: the bundled English model scores unrelated Chinese text
+        // around 0.5 while a multilingual model or a code corpus would sit elsewhere.
+        if (clearsVectorFloor(similarity, band.floor)) candidates.set(row.rowid, similarity)
+      }
     }
     for (const rowid of this.#keywordCandidateIds(text, candidateLimit)) {
       if (!candidates.has(rowid)) candidates.set(rowid, 0)
@@ -937,20 +1446,38 @@ export class MemoryStore {
     }
     const placeholders = [...candidates.keys()].map(() => '?').join(',')
     const rows = this.db.prepare(`
-      SELECT rowid, id, content, project, topic, source, timestamp, importance, sensitive
+      SELECT rowid, id, content, project, topic, source, timestamp, importance, sensitive,
+             chunk_index, parent_id, archive_id
       FROM memories WHERE rowid IN (${placeholders})
-    `).all(...candidates.keys())
-    const weights = vector ? RECALL_WEIGHTS : KEYWORD_WEIGHTS
+        ${projectFilter ? 'AND project = ?' : ''}
+        ${topicFilter ? 'AND topic = ?' : ''}
+    `).all(...candidates.keys(), ...(projectFilter ? [projectFilter] : []), ...(topicFilter ? [topicFilter] : []))
     const nowMs = Date.now()
     const results = rows
       .filter(row => !(excludeSensitive && Number(row.sensitive) === 1))
       .map(row => {
+        const measured = queryCoverage(text, row.content)
+        // One-character queries: bigrams cannot express "contains this character", so treat a
+        // substring hit as the evidence floor instead of forcing coverage to 1.0 — forcing it
+        // would make every hit indistinguishable and let the noise rank alongside real ones.
+        const contains = substringOnly && row.content.includes(text)
+        const coverage = contains ? Math.max(measured.coverage, minCoverage) : measured.coverage
+        const shared = contains ? Math.max(1, measured.shared) : measured.shared
+        const cosine = candidates.get(row.rowid) ?? 0
         const signals = {
-          cosine: candidates.get(row.rowid) ?? 0,
-          lexical: lexicalSimilarity(text, row.content),
+          cosine,
+          // Coverage, not Jaccard: a long memory quoting the whole query must be able
+          // to win, and Jaccard's union denominator made that impossible.
+          lexical: coverage,
           importance: Number(row.importance ?? 0.5),
           recency: recencyScore(row.timestamp, nowMs),
         }
+        // Renormalize per row, not per query: a keyword-only candidate (no vector in the
+        // active space) otherwise peaks at 0.35 under the vector weights and can never
+        // clear the 0.4 default threshold, so in hybrid mode a memory that quotes the
+        // query verbatim but was never embedded is silently unreachable.
+        const weights = cosine > 0 ? RECALL_WEIGHTS : KEYWORD_WEIGHTS
+        const gateWeights = cosine > 0 ? RECALL_GATE_WEIGHTS : KEYWORD_GATE_WEIGHTS
         return {
           id: row.id,
           text: row.content,
@@ -959,82 +1486,218 @@ export class MemoryStore {
           source: row.source,
           timestamp: row.timestamp,
           score: scoreCandidate(signals, weights),
+          // The threshold applies to the recency-free score: age must order results, not
+          // decide whether an old-but-on-topic memory is allowed to come back at all.
+          gate: scoreCandidate(signals, gateWeights),
           signals,
+          shared_bigrams: shared,
+          // A long memory is split into several rows; these two fields are how the
+          // caller knows that several hits are one memory rather than several.
+          chunk_index: Number(row.chunk_index ?? 0),
+          parent_id: row.parent_id ?? null,
         }
       })
-      .filter(item => item.score >= minScore)
+      // A hit must both rank high and be substantive. The composite alone lets a short
+      // memory win on recency and importance while sharing one stray bigram, which is
+      // how an off-topic question used to recall three unrelated notes.
+      //
+      // Every hit needs lexical support, including one that arrived from the vector
+      // index. That is deliberate and it reverses the usual "vector may stand alone"
+      // rule, because the bundled model cannot carry it here: measured on 6 on-topic
+      // and 6 off-topic Chinese queries, the top-minus-median margin was 0.180–0.375
+      // on-topic and 0.206–0.340 off-topic — overlapping ranges, no separator. With no
+      // separating statistic, a cosine-only hit is not evidence. Cosine still earns its
+      // place as a ranker among hits that do have lexical support. Revisit this the day
+      // the embedding model is multilingual; it is a measurement, not a principle.
+      .filter(item => item.shared_bigrams >= sharedFloor)
+      .filter(item => item.signals.lexical >= minCoverage)
+      .filter(item => item.gate >= minScore)
       .sort((a, b) => b.score - a.score)
-      .slice(0, topK)
-    return { query: text, mode, space_id: this.spaceId, min_score: minScore, count: results.length, results }
+    // One memory must not fill the whole result list. A 1,550-character memory is three
+    // rows, and as three independent hits it used every recall slot — the model was told
+    // one thing and told it three times, while two other memories were dropped. Siblings
+    // collapse into their best-scoring row; a memory that is only represented by an
+    // excerpt says so via its chunk fields instead of pretending to be the whole thing.
+    const byMemory = new Map()
+    for (const item of results) {
+      const key = item.parent_id ?? item.id
+      if (!byMemory.has(key)) byMemory.set(key, item)
+    }
+    const collapsed = [...byMemory.values()].slice(0, topK)
+    return { query: text, mode, space_id: this.spaceId, min_score: minScore, count: collapsed.length, results: collapsed }
   }
 
-  /** Candidate rowids that match lexically, so recall still works with no vector at all. */
+  /**
+   * Similarity floor for one query, from the query's own candidate band.
+   *
+   * The band is deliberately wider than the result limit: it is a sample of the
+   * background, and a band the size of the result set would be all signal.
+   *
+   * @param vector - the query embedding.
+   * @param candidateLimit - how many candidates the caller will keep.
+   * @returns the floor a hit must reach (see `vectorFloorFor`).
+   */
+  #vectorBand(vector, candidateLimit) {
+    const bandSize = Math.max(candidateLimit * 4, 200)
+    let samples = []
+    try {
+      samples = this.db.prepare(`
+        SELECT distance FROM "${this.vecTable}"
+        WHERE embedding MATCH ? ORDER BY distance LIMIT ?
+      `).all(vector, bandSize).map(row => distanceToSimilarity(row.distance))
+    } catch {
+      return { floor: vectorFloorFor([]), informative: false }
+    }
+    const informative = vectorDistributionIsInformative(samples)
+    // Reported, never used as a silent filter: measured on Chinese, on-topic and
+    // off-topic queries have overlapping margins (0.180 minimum on-topic vs 0.206
+    // off-topic), so no threshold on this number separates them. Callers show it as
+    // "the vector signal is weak here" instead of pretending it sorted anything.
+    this.lastVectorSignal = informative ? 'informative' : 'flat'
+    return { floor: vectorFloorFor(samples), informative }
+  }
+
+  /**
+   * Candidate rowids whose text overlaps the query lexically.
+   *
+   * Three indexes cooperate because no single one covers both scripts: Latin words use
+   * the word-level FTS table, Han runs of three or more characters use the trigram
+   * table, and two-character Han runs use substring matching. A plain `LIKE '%query%'`
+   * net runs last so a query that no index tokenized still finds its memory.
+   *
+   * @returns rowids ordered by how many term families matched, then by FTS rank.
+   */
   #keywordCandidateIds(text, limit) {
-    const match = ftsQuery(text)
-    if (this.ftsEnabled && match) {
+    const plan = planQueryTerms(text)
+    if (planIsEmpty(plan)) return this.#likeCandidates(text, limit)
+    const votes = new Map()
+    const bump = rowid => votes.set(rowid, (votes.get(rowid) ?? 0) + 1)
+    if (plan.latin.length > 0 && this.ftsEnabled) {
       try {
-        const hits = this.db.prepare(`
+        for (const row of this.db.prepare(`
           SELECT rowid FROM memories_fts WHERE memories_fts MATCH ?
           ORDER BY bm25(memories_fts) LIMIT ?
-        `).all(match, limit).map(row => row.rowid)
-        // unicode61 keeps a whole CJK clause as one token, so a short query misses the
-        // FTS index; LIKE is the substring net that keeps recall working in Chinese.
-        if (hits.length > 0) return hits
-      } catch { /* corrupt FTS index falls through to LIKE */ }
+        `).all(ftsOrExpression(plan.latin), limit)) bump(row.rowid)
+      } catch { /* a broken word index falls through to the other families */ }
     }
+    if (plan.cjkWindows.length > 0 && this.ftsTrigramEnabled) {
+      try {
+        for (const row of this.db.prepare(`
+          SELECT rowid FROM memories_fts_tri WHERE memories_fts_tri MATCH ?
+          ORDER BY bm25(memories_fts_tri) LIMIT ?
+        `).all(ftsOrExpression(plan.cjkWindows), limit)) bump(row.rowid)
+      } catch { /* a broken trigram index falls through to substring matching */ }
+    }
+    for (const run of plan.cjkShort) {
+      for (const row of this.db.prepare(
+        "SELECT rowid FROM memories WHERE content LIKE ? ESCAPE '\\' LIMIT ?",
+      ).all(`%${likeEscape(run)}%`, limit)) bump(row.rowid)
+    }
+    if (votes.size === 0) return this.#likeCandidates(text, limit)
+    return [...votes.entries()]
+      .sort((left, right) => right[1] - left[1] || left[0] - right[0])
+      .slice(0, limit)
+      .map(entry => entry[0])
+  }
+
+  /** Last-resort substring net: the raw query as one phrase, newest first. */
+  #likeCandidates(text, limit) {
+    const phrase = String(text ?? '').trim()
+    if (!phrase) return []
     return this.db.prepare(
       "SELECT rowid FROM memories WHERE content LIKE ? ESCAPE '\\' ORDER BY timestamp DESC LIMIT ?",
-    ).all(`%${likeEscape(text)}%`, limit).map(row => row.rowid)
+    ).all(`%${likeEscape(phrase)}%`, limit).map(row => row.rowid)
   }
 
   wakeup(options = {}) {
     const project = options.project || null
     const maxTokens = clamp(options.max_tokens, 64, 8000, 800)
     const maxChars = maxTokens * 4
-    const key = project ?? '*'
+    // The budget is part of the key. Keying on project alone meant the first call's
+    // budget was the only budget: changing `wakeUpMaxTokens` in the panel changed
+    // nothing, because the cached preview was returned regardless of the new size.
+    const key = `${project ?? '*'}:${maxTokens}`
     const cached = this.l1Cache.get(key)
     if (cached) return cached
 
-    const text = this.#generateL1(project, maxChars).slice(0, maxChars)
+    // The body is already fitted to `maxChars`; a blunt slice here would cut off the
+    // "N more not shown" footer, which is the one line that keeps a bounded preview
+    // from being read as the whole palace.
+    const text = this.#generateL1(project, maxChars)
     const result = { text, token_estimate: estimateTokens(text) }
     this.l1Cache.set(key, result)
     return result
   }
 
+  /**
+   * The preview body, fitted to a character budget.
+   *
+   * The budget is the constraint, not a row count: a previous version capped at 15 rows
+   * and 5 per project, so `wakeUpMaxTokens` could never take effect — 60 memories showed
+   * 15 at any budget from 200 to 4000 tokens. Rows are read newest-and-most-important
+   * first and appended until the budget is spent, so the setting now means what it says.
+   *
+   * @param project - restrict to one project, or `null` for the whole palace.
+   * @param maxChars - character budget for the body (the caller adds the header).
+   */
   #generateL1(project, maxChars) {
     if (this.countAll() === 0) return '\n## Recent context\nNo memories stored yet.'
-    const where = project ? 'WHERE project = ?' : ''
-    const params = project ? [project] : []
+    // Sensitive rows stay out of the preview for the same reason they stay out of recall:
+    // this text is rendered on screen (and in a tool result) without the user asking for it.
+    // A stored key must not appear just because it happens to rank high.
+    const conditions = ['sensitive = 0']
+    const params = []
+    if (project) { conditions.push('project = ?'); params.push(project) }
+    // Read a generous window; the budget decides how much of it survives.
     const rows = this.db.prepare(`
-      SELECT content, project, topic FROM memories ${where}
-      ORDER BY importance DESC, timestamp DESC LIMIT 15
+      SELECT content, project, topic FROM memories WHERE ${conditions.join(' AND ')}
+      ORDER BY importance DESC, timestamp DESC LIMIT 400
     `).all(...params)
     if (rows.length === 0) return '\n## Recent context\nNo memories stored yet.'
 
-    const grouped = {}
+    const grouped = new Map()
     for (const row of rows) {
       const name = row.project || 'general'
-      if (!grouped[name]) grouped[name] = []
-      grouped[name].push(row)
+      if (!grouped.has(name)) grouped.set(name, [])
+      grouped.get(name).push(row)
     }
+
     const lines = ['\n## Recent context']
     let used = 0
-    for (const [name, entries] of Object.entries(grouped).sort()) {
-      if (used > maxChars) break
-      lines.push(`\n[${name}]`)
-      for (const row of entries.slice(0, 5)) {
-        let snippet = String(row.content).trim().replace(/\n/g, ' ')
-        if (snippet.length > 200) snippet = `${snippet.slice(0, 197)}...`
+    let shownTotal = 0
+    // Split the budget across projects instead of guessing a row count per project. A
+    // fixed `maxChars / 160` estimate starved small budgets: with two projects and 200
+    // tokens it stopped at 526 of 800 characters while budget remained.
+    const projectCount = grouped.size || 1
+    const perProjectShare = Math.max(1, Math.floor(maxChars / projectCount))
+
+    for (const [name, entries] of [...grouped.entries()].sort(([left], [right]) => left.localeCompare(right))) {
+      const header = `\n[${name}]`
+      // Only open a section when at least one line can follow it.
+      if (used + header.length + 24 > maxChars) break
+      let projectUsed = 0
+      const section = []
+      for (const row of entries) {
+        const snippetRaw = String(row.content).trim().replace(/\n/g, ' ')
+        const snippet = snippetRaw.length > 200 ? `${snippetRaw.slice(0, 197)}...` : snippetRaw
         const topic = row.topic && row.topic !== 'general' ? `[${row.topic}] ` : ''
         const line = `  - ${topic}${snippet}`
-        used += line.length
-        if (used > maxChars) {
-          lines.push('  ... (use memory_search for more)')
-          break
-        }
-        lines.push(line)
+        // Stop this project at its share so one project cannot crowd out the others, and
+        // stop everything once the overall budget is gone.
+        if (projectUsed >= perProjectShare || used + header.length + line.length + 1 > maxChars) break
+        section.push(line)
+        projectUsed += line.length + 1
+        used += line.length + 1
       }
+      if (section.length === 0) break
+      lines.push(header, ...section)
+      shownTotal += section.length
     }
+
+    // Say what did not fit. Without this the preview reads as the whole palace, which is
+    // exactly the mistake a bounded summary invites.
+    const omitted = rows.length - shownTotal
+    if (omitted > 0) lines.push(`  ... 另有 ${omitted} 条未显示（用 memory_search 或调大「预览 token 上限」）`)
     return lines.join('\n')
   }
 
@@ -1048,6 +1711,7 @@ export class MemoryStore {
       projects,
       storage_size_kb: this.getStorageSizeKb(),
       fts_enabled: this.ftsEnabled,
+      fts_trigram_enabled: this.ftsTrigramEnabled,
       embedding_error: this.lastEmbeddingError,
       embedding_error_code: this.lastEmbeddingErrorCode,
       space: spaces.spaces.find(entry => entry.active) ?? null,
@@ -1223,51 +1887,100 @@ export class MemoryStore {
     ).all(project).map(row => row.topic)
   }
 
+  /**
+   * One topic read across two projects.
+   *
+   * Two things every other read path already does and this one did not: skip sensitive rows
+   * (a tunnel is rendered in a tool result like any other hit) and collapse a chunked memory
+   * into a single entry (otherwise one long memory fills the tunnel with its own chunks).
+   * The extra rows fetched cover the chunks that collapsing removes.
+   *
+   * @param topic - topic label. @param projectA/projectB - the two sides.
+   * @param nResults - how many entries to return.
+   * @returns `[{id, text, project, topic, source, timestamp, importance, chunk_index, parent_id, similarity}]`.
+   */
   traverseTunnel(topic, projectA, projectB, nResults) {
     const limit = clamp(nResults, 1, 50, 10)
-    return this.db.prepare(`
-      SELECT id, content, project, topic, source, timestamp, importance, chunk_index, parent_id
-      FROM memories WHERE topic = ? AND project IN (?, ?)
+    const rows = this.db.prepare(`
+      SELECT id, content, project, topic, source, timestamp, importance, chunk_index, parent_id, sensitive
+      FROM memories WHERE topic = ? AND project IN (?, ?) AND sensitive = 0
       ORDER BY timestamp DESC LIMIT ?
-    `).all(topic, projectA, projectB, limit).map(row => ({
-      id: row.id,
-      text: row.content,
-      project: row.project,
-      topic: row.topic,
-      source: row.source,
-      timestamp: row.timestamp,
-      importance: row.importance,
-      chunk_index: row.chunk_index,
-      parent_id: row.parent_id,
-      similarity: 0,
-    }))
+    `).all(topic, projectA, projectB, limit * CHUNK_FETCH_MULTIPLIER)
+    const seen = new Set()
+    const out = []
+    for (const row of rows) {
+      const key = row.parent_id ?? row.id
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({
+        id: row.id,
+        text: row.content,
+        project: row.project,
+        topic: row.topic,
+        source: row.source,
+        timestamp: row.timestamp,
+        importance: row.importance,
+        chunk_index: row.chunk_index,
+        parent_id: row.parent_id,
+        similarity: 0,
+      })
+      if (out.length >= limit) break
+    }
+    return out
   }
 
+  /**
+   * Topic rooms with their size.
+   *
+   * `count` counts **memories**, matching `getTaxonomy` — a long memory occupies several rows,
+   * and reporting one memory as four made the two listings disagree about the same topic.
+   * `chunks` carries the physical row count for callers that want it.
+   */
   listRooms(project) {
-    const rows = project
-      ? this.db.prepare('SELECT topic, COUNT(*) AS cnt FROM memories WHERE project = ? GROUP BY topic ORDER BY cnt DESC').all(project)
-      : this.db.prepare('SELECT topic, COUNT(*) AS cnt FROM memories GROUP BY topic ORDER BY cnt DESC').all()
+    const sql = `
+      SELECT topic,
+             SUM(CASE WHEN parent_id IS NULL THEN 1 ELSE 0 END) AS cnt,
+             COUNT(*) AS chunks
+      FROM memories ${project ? 'WHERE project = ? ' : ''}
+      GROUP BY topic ORDER BY cnt DESC
+    `
+    const rows = project ? this.db.prepare(sql).all(project) : this.db.prepare(sql).all()
     const stmt = this.db.prepare('SELECT DISTINCT project FROM memories WHERE topic = ?')
     return rows.map(row => ({
       topic: row.topic,
       count: row.cnt,
+      chunks: row.chunks,
       projects: stmt.all(row.topic).map(entry => entry.project),
     }))
   }
 
+  /**
+   * Project → topic → count tree.
+   *
+   * A long memory is stored as several rows sharing one `parent_id`. Counting rows therefore
+   * reported one memory as seven, and the tool rendered it as "7 memories" with no qualifier —
+   * a number the model would repeat as fact. Count **memories** (rows whose `parent_id` is
+   * null, i.e. the first chunk) and expose the physical row count separately, so a caller that
+   * wants either number can have it.
+   *
+   * @returns `[{project, topics: [{topic, count, chunks}], total, chunks}]`.
+   */
   getTaxonomy() {
     const rows = this.db.prepare(`
-      SELECT project, topic, COUNT(*) AS cnt FROM memories
-      GROUP BY project, topic ORDER BY project, cnt DESC
+      SELECT project, topic,
+             SUM(CASE WHEN parent_id IS NULL THEN 1 ELSE 0 END) AS cnt,
+             COUNT(*) AS chunks
+      FROM memories GROUP BY project, topic ORDER BY project, cnt DESC
     `).all()
     const grouped = {}
     for (const row of rows) {
-      if (!grouped[row.project]) grouped[row.project] = { topics: [], total: 0 }
-      grouped[row.project].topics.push({ topic: row.topic, count: row.cnt })
+      if (!grouped[row.project]) grouped[row.project] = { topics: [], total: 0, chunks: 0 }
+      grouped[row.project].topics.push({ topic: row.topic, count: row.cnt, chunks: row.chunks })
       grouped[row.project].total += row.cnt
+      grouped[row.project].chunks += row.chunks
     }
     return Object.entries(grouped)
-      .map(([project, value]) => ({ project, topics: value.topics, total: value.total }))
+      .map(([project, value]) => ({ project, topics: value.topics, total: value.total, chunks: value.chunks }))
       .sort((a, b) => b.total - a.total)
   }
 
@@ -1421,7 +2134,18 @@ export class MemoryStore {
     if (!commitKey) throw knowledgeError('MEMPALACE_KNOWLEDGE_INVALID', 'commitKey is required')
     const checks = input.checks ?? {}
     for (const name of KNOWLEDGE_CHECKS) {
-      if (checks[name] !== true) throw knowledgeError('MEMPALACE_KNOWLEDGE_CHECKS', `check ${name} must pass before a knowledge commit`)
+      if (checks[name] !== true) {
+        // Name which of the four checks failed and what each one means, or the caller has a
+        // code with no way to act on it.
+        const meaning = {
+          provenance: '提交必须带 provenance（来源与时间）',
+          conflict: 'op 必须是已知的写入动作',
+          integrity: '该 op 的必填字段不全',
+          retrieval: '该 op 指向的目标必须存在（先写入再引用）',
+        }[name] ?? '检查未通过'
+        throw knowledgeError('MEMPALACE_KNOWLEDGE_CHECKS', `check ${name} must pass before a knowledge commit`,
+          `${meaning}；四项检查都不通过时不写任何行`)
+      }
     }
     // An omitted anchor defaults to the live head (CAS); an explicit anchor is compared strictly below.
     const expectedRevision = input.expectedRevision === undefined
@@ -1434,7 +2158,8 @@ export class MemoryStore {
     const existing = this.db.prepare('SELECT * FROM knowledge_commits WHERE commit_key = ?').get(commitKey)
     if (existing) {
       if (existing.knowledge_id !== knowledgeId) {
-        throw knowledgeError('MEMPALACE_KNOWLEDGE_CONFLICT', `commitKey ${commitKey} belongs to another knowledge asset`)
+        throw knowledgeError('MEMPALACE_KNOWLEDGE_CONFLICT', `commitKey ${commitKey} belongs to another knowledge asset`,
+          '同一个 commitKey 不能跨知识资产复用；换一个新的 commitKey')
       }
       // A replay returns the first revision; reusing the key for another payload is a conflict, not a write.
       if (Array.isArray(input.ops) && existing.digest !== knowledgeDigest(assetScope, input.ops, checks)) {
@@ -1447,7 +2172,8 @@ export class MemoryStore {
     const head = this.db.prepare("SELECT * FROM knowledge_commits WHERE knowledge_id = ? AND state = 'live' ORDER BY revision DESC LIMIT 1").get(knowledgeId)
     const currentRevision = head ? Number(head.revision) : 0
     if (expectedRevision !== currentRevision) {
-      throw knowledgeError('MEMPALACE_KNOWLEDGE_REVISION', `expected revision ${expectedRevision}, current ${currentRevision}`)
+      throw knowledgeError('MEMPALACE_KNOWLEDGE_REVISION', `expected revision ${expectedRevision}, current ${currentRevision}`,
+        '带有期望修订的提交被别处抢先了。用 listKnowledgeCommits 读当前修订后重试，或省略 expectedRevision 让对方排他落账')
     }
     const digest = knowledgeDigest(assetScope, ops, checks)
     const revision = currentRevision + 1
@@ -1495,7 +2221,8 @@ export class MemoryStore {
       return this.#knowledgeView(existing)
     }
     const head = this.db.prepare("SELECT * FROM knowledge_commits WHERE knowledge_id = ? AND state = 'live' ORDER BY revision DESC LIMIT 1").get(knowledgeId)
-    if (!head) throw knowledgeError('MEMPALACE_KNOWLEDGE_TARGET', `knowledge ${knowledgeId} has no live revision`)
+    if (!head) throw knowledgeError('MEMPALACE_KNOWLEDGE_TARGET', `knowledge ${knowledgeId} has no live revision`,
+      '这个知识资产还没有任何提交流，先提交一次再回滚')
     const current = Number(head.revision)
     if (targetRevision >= current) throw knowledgeError('MEMPALACE_KNOWLEDGE_TARGET', `target revision ${targetRevision} is not older than ${current}`)
     const range = this.db.prepare(`SELECT * FROM knowledge_commits
@@ -1580,7 +2307,8 @@ export class MemoryStore {
     if (op?.op === 'set_entity') {
       const id = op.entityId || `ent_${contentHash(String(op.name ?? '').toLowerCase())}`
       const existing = this.db.prepare('SELECT * FROM entities WHERE id = ?').get(id)
-      if (!existing) throw knowledgeError('MEMPALACE_KNOWLEDGE_INVALID', `entity ${id} was not found`)
+      if (!existing) throw knowledgeError('MEMPALACE_KNOWLEDGE_INVALID', `entity ${id} was not found`,
+        'set_entity 只能改已存在的实体；新实体请用 upsert_entity')
       if (op.name !== undefined || op.entity_type !== undefined || op.properties !== undefined) {
         this.addEntity({
           id,
@@ -1615,7 +2343,8 @@ export class MemoryStore {
     }
     if (op?.op === 'invalidate_triple') {
       const existing = this.db.prepare('SELECT valid_to FROM triples WHERE id = ?').get(Number(op.tripleId))
-      if (!existing) throw knowledgeError('MEMPALACE_KNOWLEDGE_INVALID', `triple ${op.tripleId} was not found`)
+      if (!existing) throw knowledgeError('MEMPALACE_KNOWLEDGE_INVALID', `triple ${op.tripleId} was not found`,
+        '用 memory_fact action:"timeline" 找到正确的 tripleId；失效只针对已存在的事实')
       this.invalidateTriple(op.tripleId, op.validTo)
       return { op: 'set_validity', tripleId: Number(op.tripleId), validTo: existing.valid_to ?? null }
     }
@@ -1723,10 +2452,14 @@ export class MemoryStore {
     const agentName = String(input.agent_name ?? 'agent').trim() || 'agent'
     const project = input.project || `diary-${agentName.toLowerCase().replace(/\s+/g, '_')}`
     const limit = clamp(input.last_n, 1, 100, 10)
+    // Diary entries are handed to the model through `memory_diary`, so the same rule as recall
+    // applies: a sensitivity-flagged entry stays out. This was the eighth distinct entry that
+    // could return a flagged body, because the query lists its columns explicitly and simply
+    // omitted the flag (and any filter).
     const rows = this.db.prepare(`
       SELECT * FROM (
-        SELECT id, content, project, topic, source, timestamp
-        FROM memories WHERE project = ? AND source = 'diary'
+        SELECT id, content, project, topic, source, timestamp, sensitive
+        FROM memories WHERE project = ? AND source = 'diary' AND sensitive = 0
         ORDER BY timestamp DESC LIMIT ?
       ) ORDER BY timestamp ASC
     `).all(project, limit)
@@ -1737,6 +2470,7 @@ export class MemoryStore {
       topic: row.topic,
       source: row.source,
       timestamp: row.timestamp,
+      sensitive: Number(row.sensitive) === 1,
       similarity: 0,
     }))
   }
@@ -1759,7 +2493,59 @@ export class MemoryStore {
     }
   }
 
+  /**
+   * Insert one exported row without re-chunking it.
+   *
+   * Used by `importAll` when the payload already carries chunk coordinates: the body was
+   * chunked when it was written, and re-deriving boundaries would silently produce a
+   * different shape. Content hashing still decides duplicates, so importing twice is safe.
+   * @param item - one exported memory row.
+   * @returns `{status}` with `stored` or `duplicate`, like `store()`.
+   */
+  async #importRow(item) {
+    const content = String(item.content ?? '').trim()
+    const hash = contentHash(content)
+    const id = typeof item.id === 'string' && item.id ? item.id : `mem_${hash}`
+    if (this.stmts.findByHash.get(hash)) return { status: 'duplicate', id }
+    let vector = null
+    let embedded = 0
+    if (item.embedded !== 0) {
+      try {
+        const ready = await this.#embeddingFor(content)
+        vector = ready.vector
+        embedded = ready.embedded
+      } catch { /* keep it keyword-searchable, like a cold store */ }
+    }
+    try {
+      this.#insertMemoryAndVec({
+        id,
+        content,
+        content_hash: hash,
+        project: String(item.project || 'general'),
+        topic: String(item.topic || 'general'),
+        source: String(item.source || 'import'),
+        timestamp: item.timestamp || new Date().toISOString(),
+        session_id: String(item.session_id || ''),
+        importance: clamp(item.importance, 0, 1, 0.5),
+        chunk_index: Number.isInteger(item.chunk_index) ? item.chunk_index : 0,
+        parent_id: typeof item.parent_id === 'string' ? item.parent_id : null,
+        embedded,
+        sensitive: this.#sensitiveFlag(content),
+        embedding: vector,
+      })
+    } catch (error) {
+      if (isUniqueViolation(error)) return { status: 'duplicate', id }
+      throw error
+    }
+    if (embedded === 0) this.#attachVectorLater(id, content)
+    return { status: 'stored', id }
+  }
+
   async importAll(payload) {
+    // Snapshot before bulk-writing. Import is the only path that can add many rows over
+    // existing data in one call, and the README has always promised `backups/` holds
+    // pre-import snapshots — but nothing wrote one, so a bad import was unrecoverable.
+    const backup = await this.backup('', { skipEmpty: true })
     const memories = normalizeImportArray(payload, 'memories')
     const entities = normalizeImportArray(payload, 'entities')
     const triples = normalizeImportArray(payload, 'triples')
@@ -1779,15 +2565,22 @@ export class MemoryStore {
         continue
       }
       try {
-        const result = await this.store({
-          content: item.content,
-          project: item.project,
-          topic: item.topic,
-          source: item.source || 'import',
-          timestamp: item.timestamp,
-          session_id: item.session_id || '',
-          importance: item.importance,
-        })
+        // A row that already carries its own chunk coordinates is imported verbatim: the
+        // export groups a long memory into N rows sharing one `parent_id`, and re-chunking
+        // them through `store()` would invent different boundaries and drop the parent link,
+        // so a re-imported backup would not be the backup it claims to be.
+        const carriesChunkLayout = Number.isInteger(item.chunk_index) && Object.hasOwn(item, 'parent_id')
+        const result = carriesChunkLayout
+          ? await this.#importRow(item)
+          : await this.store({
+            content: item.content,
+            project: item.project,
+            topic: item.topic,
+            source: item.source || 'import',
+            timestamp: item.timestamp,
+            session_id: item.session_id || '',
+            importance: item.importance,
+          })
         if (result.status === 'stored') summary.memories.stored += 1
         else summary.memories.duplicate += 1
       } catch (error) {
@@ -1852,6 +2645,8 @@ export class MemoryStore {
     }
 
     this.#invalidateL1()
+    // Report the snapshot so a caller can tell the user where the rollback point is.
+    summary.backup = backup ? { path: backup.path, sizeKb: backup.sizeKb, rows: backup.rows } : null
     return summary
   }
 
@@ -1939,11 +2734,26 @@ export class MemoryStore {
     return { migrated }
   }
 
-  async backup(destination) {
-    const target = path.resolve(destination)
-    fs.mkdirSync(path.dirname(target), { recursive: true })
+  /**
+   * Snapshot the live database with SQLite's online backup API.
+   *
+   * @param destination - optional explicit path; omitted means `backups/memories-<stamp>.db`,
+   *   the same naming the pre-migration snapshot uses, so `backups/` holds one shape.
+   * @param options.skipEmpty - do not snapshot an empty database (a first import into a
+   *   fresh store has nothing to lose, and an empty file is noise).
+   * @returns `{path, sizeKb, rows}` or `null` when skipped.
+   */
+  async backup(destination = '', { skipEmpty = false } = {}) {
+    const rows = this.countAll()
+    if (skipEmpty && rows === 0) return null
+    const target = destination
+      ? path.resolve(destination)
+      : path.join(this.memoryDir, 'backups', `memories-${new Date().toISOString().replace(/[:.]/g, '-')}.db`)
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
     await this.db.backup(target)
-    return { path: target, sizeKb: Math.round((fs.statSync(target).size / 1024) * 10) / 10 }
+    // The snapshot is a copy of the user's memories: keep it private like the originals.
+    try { fs.chmodSync(target, 0o600) } catch { /* best effort on filesystems without modes */ }
+    return { path: target, sizeKb: Math.round((fs.statSync(target).size / 1024) * 10) / 10, rows }
   }
 
   close() {

@@ -32,13 +32,16 @@ window.__ModuleLoader__.load({
     ]
 
     const MZ_CSS = `
-      .mempalace-panel{--mz-line:var(--dsw-alias-border-l2,rgba(127,127,127,.24));--mz-line-strong:var(--dsw-alias-border-l3,rgba(127,127,127,.4));--mz-brand:var(--dsw-alias-brand-primary,#2f6fed);--mz-ok:var(--dsw-alias-state-success-primary,#1a7f4b);--mz-warn:var(--dsw-alias-state-warn-primary,#a86a00);--mz-bad:var(--dsw-alias-state-error-primary,#c43b3b);--mz-fg:var(--dsw-alias-label-primary,#1f2329);--mz-fg2:var(--dsw-alias-label-secondary,rgba(0,0,0,.64));--mz-fg3:var(--dsw-alias-label-tertiary,rgba(0,0,0,.46));--mz-bg:var(--dsw-alias-bg-base,#fff);--mz-bg1:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.04));--mz-bg2:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));height:100%;display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;background:var(--mz-bg);color:var(--mz-fg);font:13.5px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+      .mempalace-panel{--mz-line:var(--dsw-alias-border-l2,rgba(127,127,127,.24));--mz-line-strong:var(--dsw-alias-border-l3,rgba(127,127,127,.4));--mz-brand:var(--dsw-alias-brand-primary,#2f6fed);--mz-brand-text:color-mix(in srgb,var(--mz-brand) 62%,var(--mz-fg));--mz-chart:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary,#2f6fed));--mz-ok:var(--dsw-alias-state-success-primary,#1a7f4b);--mz-warn:var(--dsw-alias-state-warn-primary,#a86a00);--mz-bad:var(--dsw-alias-state-error-primary,#c43b3b);--mz-ok-text:color-mix(in srgb,var(--mz-ok) 70%,var(--mz-fg));--mz-warn-text:color-mix(in srgb,var(--mz-warn) 70%,var(--mz-fg));--mz-bad-text:color-mix(in srgb,var(--mz-bad) 70%,var(--mz-fg));--mz-fg:var(--dsw-alias-label-primary,#1f2329);--mz-fg2:var(--dsw-alias-label-secondary,rgba(0,0,0,.64));--mz-fg3:var(--dsw-alias-label-tertiary,#81858c);--mz-bg:var(--dsw-alias-bg-base,#fff);--mz-bg1:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.04));--mz-bg2:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));height:100%;display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;background:var(--mz-bg);color:var(--mz-fg);font:13.5px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
       .mempalace-panel *{box-sizing:border-box}
       .mempalace-panel h1,.mempalace-panel h2,.mempalace-panel h3,.mempalace-panel p{margin:0}
-      .mempalace-panel a{color:var(--mz-brand)}
+      .mempalace-panel a{color:var(--mz-brand-text)}
       .mz-head{flex:none;display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding:15px 22px 13px;border-bottom:1px solid var(--mz-line);background:linear-gradient(135deg,color-mix(in srgb,var(--mz-brand) 10%,transparent),color-mix(in srgb,var(--mz-brand) 5%,transparent) 58%,transparent)}
       .mz-head-main{min-width:0}
-      .mz-kicker{margin:0 0 2px;font-size:10.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--mz-fg3)}
+      /* 11px body text, same AA rule as .mz-hint. It took fg3 raw, which measures 3.34 under the
+         vivy-studio skin (#8a8176 on #f4efe6) — the skin overrides the host token, so a fix
+         validated only against the default palette does not reach here. */
+      .mz-kicker{margin:0 0 2px;font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:color-mix(in srgb,var(--mz-fg3) 10%,var(--mz-fg2))}
       .mz-head h1{font-size:19px;font-weight:660;letter-spacing:.01em}
       .mz-sub{margin-top:3px;font-size:12px;color:var(--mz-fg2);max-width:660px}
       .mz-head-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px 12px;padding-top:2px}
@@ -49,21 +52,21 @@ window.__ModuleLoader__.load({
       .mz-dot.warn::before{background:var(--mz-warn);box-shadow:0 0 0 3px rgba(168,106,0,.16)}
       .mz-dot.bad::before{background:var(--mz-bad);box-shadow:0 0 0 3px rgba(196,59,59,.16)}
       .mz-chip{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;border:1px solid var(--mz-line-strong);font-size:11px;line-height:1.6;color:var(--mz-fg2);background:rgba(127,127,127,.06);white-space:nowrap}
-      .mz-chip.ok{color:var(--mz-ok);border-color:rgba(26,127,75,.35);background:rgba(26,127,75,.1)}
-      .mz-chip.warn{color:var(--mz-warn);border-color:rgba(168,106,0,.35);background:rgba(168,106,0,.1)}
-      .mz-chip.bad{color:var(--mz-bad);border-color:rgba(196,59,59,.35);background:rgba(196,59,59,.1)}
-      .mz-chip.info{color:var(--mz-brand);border-color:color-mix(in srgb,var(--mz-brand) 35%,transparent);background:color-mix(in srgb,var(--mz-brand) 10%,transparent)}
+      .mz-chip.ok{color:var(--mz-ok-text);border-color:rgba(26,127,75,.35);background:rgba(26,127,75,.1)}
+      .mz-chip.warn{color:var(--mz-warn-text);border-color:rgba(168,106,0,.35);background:rgba(168,106,0,.1)}
+      .mz-chip.bad{color:var(--mz-bad-text);border-color:rgba(196,59,59,.35);background:rgba(196,59,59,.1)}
+      .mz-chip.info{color:var(--mz-brand-text);border-color:color-mix(in srgb,var(--mz-brand) 35%,transparent);background:color-mix(in srgb,var(--mz-brand) 10%,transparent)}
       .mz-alerts{flex:none;display:flex;flex-direction:column;gap:6px;padding:8px 22px 0}
       .mz-alerts:empty{display:none;padding:0}
       .mz-alert{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:8px 11px;border-radius:9px;border:1px solid var(--mz-line-strong);background:var(--mz-bg2);font-size:12px;color:var(--mz-fg2)}
       .mz-alert.block{flex-direction:column;align-items:stretch;gap:6px}
-      .mz-alert.danger{border-color:rgba(196,59,59,.35);background:rgba(196,59,59,.08);color:var(--mz-bad)}
-      .mz-alert.warn{border-color:rgba(168,106,0,.35);background:rgba(168,106,0,.08);color:var(--mz-warn)}
+      .mz-alert.danger{border-color:rgba(196,59,59,.35);background:rgba(196,59,59,.08);color:var(--mz-bad-text)}
+      .mz-alert.warn{border-color:rgba(168,106,0,.35);background:rgba(168,106,0,.08);color:var(--mz-warn-text)}
       .mz-tabs{flex:none;display:flex;gap:2px;padding:0 14px;margin-top:8px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;border-bottom:1px solid var(--mz-line);background:var(--mz-bg1)}
       .mz-tabs::-webkit-scrollbar{display:none}
       .mz-tab{flex:none;appearance:none;background:none;border:0;border-bottom:2px solid transparent;border-radius:6px 6px 0 0;margin:0;padding:9px 12px 7px;font:inherit;font-size:12.5px;font-weight:500;color:var(--mz-fg2);cursor:pointer;transition:background .15s,color .15s,border-color .15s}
       .mz-tab:hover{background:rgba(127,127,127,.08);color:var(--mz-fg)}
-      .mz-tab.on{color:var(--mz-brand);border-bottom-color:var(--mz-brand);font-weight:650}
+      .mz-tab.on{color:var(--mz-brand-text);border-bottom-color:var(--mz-brand);font-weight:650}
       .mz-tab:focus-visible{outline:2px solid var(--mz-brand);outline-offset:-2px}
       .mz-body{flex:1;min-height:0;overflow:auto;padding:14px 20px 26px;scrollbar-gutter:stable}
       .mz-stack{display:flex;flex-direction:column;gap:13px;width:100%;max-width:1060px;margin:0 auto;outline:0}
@@ -89,18 +92,18 @@ window.__ModuleLoader__.load({
       .mempalace-panel textarea{height:auto;min-height:76px;padding:8px 10px;resize:vertical;line-height:1.55}
       .mempalace-panel input[type=checkbox]{accent-color:var(--mz-brand)}
       .mempalace-panel input[type=range]{width:100%;margin:7px 0;accent-color:var(--mz-brand)}
-      .mempalace-panel input[type=text]:focus,.mempalace-panel input[type=number]:focus,.mempalace-panel input[type=password]:focus,.mempalace-panel input:not([type]):focus,.mempalace-panel select:focus,.mempalace-panel textarea:focus{border-color:var(--mz-brand);box-shadow:0 0 0 3px color-mix(in srgb,var(--mz-brand) 16%,transparent)}
+      .mempalace-panel input[type=text]:focus,.mempalace-panel input[type=number]:focus,.mempalace-panel input[type=password]:focus,.mempalace-panel input:not([type]):focus,.mempalace-panel select:focus,.mempalace-panel textarea:focus{border-color:var(--mz-brand);box-shadow:0 0 0 3px color-mix(in srgb,var(--mz-brand-text) 16%,transparent)}
       .mempalace-panel input:disabled,.mempalace-panel select:disabled,.mempalace-panel textarea:disabled{opacity:.55;cursor:not-allowed}
       .mz-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;height:31px;margin:0;padding:0 12px;border-radius:8px;border:1px solid var(--mz-line-strong);background:var(--mz-bg);color:var(--mz-fg);font:inherit;font-size:12px;font-weight:550;white-space:nowrap;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
       .mz-btn:hover:not(:disabled){background:var(--mz-bg2);border-color:var(--mz-fg3)}
       .mz-btn:focus-visible{outline:2px solid var(--mz-brand);outline-offset:1px}
       .mz-btn:disabled{opacity:.45;cursor:not-allowed}
-      .mz-btn-primary{background:var(--mz-brand);border-color:var(--mz-brand);color:var(--mz-bg)}
-      .mz-btn-primary:hover:not(:disabled){background:var(--mz-brand);border-color:var(--mz-brand);filter:brightness(1.07)}
-      .mz-btn-danger{color:var(--mz-bad);border-color:rgba(196,59,59,.42);background:rgba(196,59,59,.07)}
+      .mz-btn-primary{background:var(--mz-brand-text);border-color:var(--mz-brand-text);color:var(--mz-bg)}
+      .mz-btn-primary:hover:not(:disabled){background:var(--mz-brand-text);border-color:var(--mz-brand-text);filter:brightness(1.07)}
+      .mz-btn-danger{color:var(--mz-bad-text);border-color:rgba(196,59,59,.42);background:rgba(196,59,59,.07)}
       .mz-btn-danger:hover:not(:disabled){background:rgba(196,59,59,.14);border-color:var(--mz-bad)}
       .mz-btn-quiet{border-style:dashed;color:var(--mz-fg2)}
-      .mz-linkbtn{appearance:none;display:inline-flex;align-items:center;gap:4px;margin:0;padding:2px 5px;border:0;border-radius:6px;background:transparent;color:var(--mz-brand);font:inherit;font-size:12px;cursor:pointer}
+      .mz-linkbtn{appearance:none;display:inline-flex;align-items:center;gap:4px;margin:0;padding:2px 5px;border:0;border-radius:6px;background:transparent;color:var(--mz-brand-text);font:inherit;font-size:12px;cursor:pointer}
       .mz-linkbtn:hover:not(:disabled){background:rgba(127,127,127,.1);text-decoration:underline}
       .mz-linkbtn:focus-visible{outline:2px solid var(--mz-brand);outline-offset:1px}
       .mz-linkbtn.danger{color:var(--mz-bad)}
@@ -117,16 +120,24 @@ window.__ModuleLoader__.load({
       .mz-col{display:flex;flex-direction:column;gap:3px}
       .mz-timeline{display:flex;flex-direction:column;gap:2px;padding:3px 0;font-size:11.5px;color:var(--mz-fg3);word-break:break-word}
       .mz-pre{margin:0;padding:9px 11px;max-height:280px;overflow:auto;border:1px solid var(--mz-line);border-radius:9px;background:var(--mz-bg2);color:var(--mz-fg);font:11.5px/17px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
-      .mz-hint{font-size:11.5px;color:var(--mz-fg3);word-break:break-word}
+      /* 11.5px body text needs AA (4.5:1), not the 3:1 large-text floor. The host's
+         label-tertiary measures 3.11-3.71 on the light backgrounds used here, so it is blended
+         90% toward the secondary label (measured 4.65 worst case) rather than taken raw. The
+         host token itself is untouched — only this panel's hint colour changes. */
+      .mz-hint{font-size:11.5px;color:color-mix(in srgb,var(--mz-fg3) 10%,var(--mz-fg2));word-break:break-word}
       .mz-empty{padding:14px;text-align:center;font-size:12px;color:var(--mz-fg3);border:1px dashed var(--mz-line-strong);border-radius:10px}
       .mz-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
       .mz-table{width:100%;border-collapse:collapse;font-size:12px}
       .mz-table th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--mz-line);color:var(--mz-fg3);font-weight:500;white-space:nowrap}
       .mz-table td{padding:6px 8px;border-bottom:1px solid var(--mz-line);vertical-align:top;word-break:break-word}
       .mz-table tr:last-child td{border-bottom:0}
+      .mz-table th.mz-col-name,.mz-table td.mz-col-name{min-width:220px;max-width:520px}
+      .mz-scroll-capped{max-height:340px;overflow-y:auto}
+      .mz-scroll-capped .mz-table thead th{position:sticky;top:0;background:var(--mz-bg1);z-index:1}
+      .mz-table th.mz-col-narrow,.mz-table td.mz-col-narrow{white-space:nowrap;width:1%}
       .mz-table tbody tr.on{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08))}
       .mz-bar{display:flex;height:6px;flex:1 1 80px;min-width:60px;max-width:100%;border-radius:999px;background:rgba(127,127,127,.18);overflow:hidden}
-      .mz-bar-fill{height:100%;border-radius:999px;background:var(--mz-brand);transition:width .3s ease}
+      .mz-bar-fill{height:100%;border-radius:999px;background:var(--mz-chart);transition:width .3s ease}
       .mz-bar-label{flex:0 1 110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--mz-fg3)}
       .mz-bar-count{min-width:28px;text-align:right;font-size:11.5px;color:var(--mz-fg3);font-variant-numeric:tabular-nums}
       .mz-svg{display:block;width:100%;height:auto}
@@ -142,7 +153,18 @@ window.__ModuleLoader__.load({
       .mz-toast.danger::before{background:var(--mz-bad);box-shadow:0 0 0 3px rgba(196,59,59,.16)}
       .mz-toast-text{flex:1 1 auto;min-width:0;word-break:break-word}
       @keyframes mz-in{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translate(-50%,0)}}
-      @media(max-width:760px){.mz-head{flex-direction:column;gap:8px;padding:13px 14px 11px}.mz-head-actions{justify-content:flex-start}.mz-dots{max-width:100%;justify-content:flex-start}.mz-alerts{padding:7px 14px 0}.mz-tabs{padding:0 8px;margin-top:7px}.mz-body{padding:11px 12px 20px}.mz-grid,.mz-metrics{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}.mz-card-body>.mz-row>.mz-field{flex:1 1 100%}.mz-btn{height:30px;padding:0 10px}.mz-bar-label{flex:1 1 90px}}
+      @media(max-width:760px){.mz-head{flex-direction:column;gap:8px;padding:13px 14px 11px}.mz-head-actions{justify-content:flex-start}.mz-dots{max-width:100%;justify-content:flex-start}.mz-alerts{padding:7px 14px 0}.mz-tabs{padding:0 8px;margin-top:7px}.mz-body{padding:11px 12px 20px}.mz-grid,.mz-metrics{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}.mz-card-body>.mz-row>.mz-field{flex:1 1 100%}.mz-btn{height:30px;padding:0 10px}.mz-bar-label{flex:1 1 90px}
+      /* Tables keep a readable minimum width and scroll inside .mz-scroll instead of being
+         squeezed: at 390px a six-column ledger gives each column ~55px, which truncates
+         the value knowledge:graph to nowledge:graph. */
+      .mz-scroll>.mz-table{min-width:520px}
+      .mz-table th,.mz-table td{padding:5px 6px}
+      .mz-table .mz-mono{font-size:11px}
+      .mz-table th.mz-col-name,.mz-table td.mz-col-name{min-width:150px;max-width:260px}}
+      /* Touch devices: the 30-31px button is a desktop density choice and is comfortable with a
+         mouse, but a finger needs ~44px. Widen only when the primary pointer is coarse, so the
+         desktop layout keeps its compactness. */
+      @media(pointer:coarse){.mz-btn{height:40px;padding:0 14px;font-size:13px}.mz-tab{min-height:40px}.mz-field input,.mz-field select{min-height:40px}}
       @media(prefers-reduced-motion:reduce){.mempalace-panel *{transition:none!important;animation:none!important}}
     `
 
@@ -165,6 +187,19 @@ window.__ModuleLoader__.load({
 
     function pct(value) {
       return `${Math.round(Number(value) * 1000) / 10}%`
+    }
+
+    /**
+     * Model backends have three states, not two. `idle` means the model has not been
+     * loaded yet — normal on a fresh process, since the embedder is lazy on purpose —
+     * while `error` is a real fault. Painting both amber trained the eye to ignore the
+     * one colour that signals something is broken.
+     */
+    function backendKind(state) {
+      if (state === 'ready') return 'ok'
+      if (state === 'error') return 'bad'
+      if (state === 'loading') return 'info'
+      return ''
     }
 
     function Badge({ children, kind }) {
@@ -223,19 +258,36 @@ window.__ModuleLoader__.load({
       }, [timeline])
       const max = Math.max(1, ...days.map(day => day.count))
       const width = 560
-      const height = 120
+      const height = 110
       const pad = 10
-      const step = (width - pad * 2) / Math.max(1, days.length - 1)
-      const points = days.map((day, index) => `${pad + index * step},${height - pad - (day.count / max) * (height - pad * 2)}`).join(' ')
+      const plotHeight = height - pad * 2
+      const slot = (width - pad * 2) / days.length
+      const barWidth = Math.max(3, slot * 0.62)
       const total = days.reduce((sum, day) => sum + day.count, 0)
+      const peak = days.reduce((best, day) => (day.count > best.count ? day : best), days[0])
+      // Bars, not a polyline. Memory writes are a sparse, spiky count: a line drawn
+      // between zero days was a flat baseline and the only visible marks were the dots
+      // it connected, so 27 writes spread over 28 days read as "nothing happened".
+      // A bar per day shows the spikes as spikes and an idle week as empty.
       return h('div', null,
-        h('svg', { className: 'mz-spark', viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `最近 28 天共写入 ${total} 条记忆` },
-          h('line', { x1: pad, y1: height - pad, x2: width - pad, y2: height - pad, stroke: 'var(--dsw-alias-border-l2)', strokeWidth: 1 }),
-          h('polyline', { points, fill: 'none', stroke: 'var(--dsw-alias-state-business-primary)', strokeWidth: 2, strokeLinejoin: 'round' }),
-          days.map((day, index) => h('circle', { key: day.key, cx: pad + index * step, cy: height - pad - (day.count / max) * (height - pad * 2), r: day.count > 0 ? 2.5 : 0, fill: 'var(--dsw-alias-state-business-primary)' }))),
+        h('svg', { className: 'mz-spark', viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `最近 28 天共写入 ${total} 条记忆，最多一天 ${peak.count} 条` },
+          h('line', { x1: pad, y1: height - pad, x2: width - pad, y2: height - pad, stroke: 'var(--mz-line)', strokeWidth: 1 }),
+          days.map((day, index) => {
+            const barHeight = day.count === 0 ? 0 : Math.max(2, (day.count / max) * plotHeight)
+            return h('rect', {
+              key: day.key,
+              x: pad + index * slot + (slot - barWidth) / 2,
+              y: height - pad - barHeight,
+              width: barWidth,
+              height: barHeight,
+              rx: Math.min(2, barWidth / 2),
+              fill: 'var(--mz-chart)',
+              style: { opacity: day.count === 0 ? 0 : 0.85 },
+            }, h('title', null, `${day.key}：${day.count} 条`))
+          })),
         h('div', { className: 'mz-row between' },
           h('span', { className: 'mz-hint' }, days[0]?.key),
-          h('span', { className: 'mz-hint' }, `28 天合计 ${total} 条`),
+          h('span', { className: 'mz-hint' }, `28 天合计 ${total} 条 · 单日最多 ${peak.count} 条`),
           h('span', { className: 'mz-hint' }, days[days.length - 1]?.key)))
     }
 
@@ -263,8 +315,11 @@ window.__ModuleLoader__.load({
       const ready = snapshot?.state === 'ready'
       return h(React.Fragment, null,
         !snapshot ? h('div', { className: 'mz-alert warn', role: 'status' }, '正在读取记忆宫殿状态…') : null,
-        snapshot && !ready ? h('div', { className: snapshot.state === 'loading' ? 'mz-alert warn block' : 'mz-alert danger block', role: 'alert' },
-          h('strong', null, snapshot?.state === 'loading' ? '数据层正在加载…' : '内存宫殿数据层不可用'),
+        // `idle` is a normal transient state (plugin just started, or the store is reopening
+        // after a space switch). Only `degraded`/`error` mean something is actually wrong —
+        // treating idle as a red alert made a healthy first paint look like a failure.
+        snapshot && !ready ? h('div', { className: snapshot.state === 'loading' || snapshot.state === 'idle' ? 'mz-alert warn block' : 'mz-alert danger block', role: 'alert' },
+          h('strong', null, snapshot?.state === 'loading' ? '数据层正在加载…' : snapshot?.state === 'idle' ? '数据层准备中…' : '内存宫殿数据层不可用'),
           snapshot?.error ? h('div', null, snapshot.error) : null,
           snapshot?.hint ? h('div', null, `提示：${snapshot.hint}`) : null,
           h('div', { className: 'mz-row' }, button('重新检查', () => { void refreshStatus() }))) : null,
@@ -273,7 +328,18 @@ window.__ModuleLoader__.load({
           h(Card, { title: '存储占用' }, h('div', { className: 'mz-metric' }, stats ? `${stats.storageSizeKb}` : '—', h('span', { className: 'mz-metric-label' }, 'KB（数据库 + WAL）'))),
           h(Card, { title: '会话' }, h('div', { className: 'mz-metric' }, stats?.sessions ?? '—', h('span', { className: 'mz-metric-label' }, '个已记录会话'))),
           h(Card, { title: '项目' }, h('div', { className: 'mz-metric' }, stats ? Object.keys(stats.projects).length : '—', h('span', { className: 'mz-metric-label' }, '个记忆房间'))),
-          h(Card, { title: '向量后端' }, h('div', { className: 'mz-row' }, h(Badge, { kind: snapshot?.models?.embedding === 'ready' ? 'ok' : 'warn' }, snapshot?.models?.embedding || 'idle')), h('div', { className: 'mz-hint' }, snapshot?.fts?.enabled ? '关键字索引已启用' : '关键字索引未启用'))),
+          h(Card, { title: '向量后端' },
+            h('div', { className: 'mz-row' }, h(Badge, { kind: backendKind(snapshot?.models?.embedding) }, snapshot?.models?.embedding || 'idle')),
+            h('div', { className: 'mz-hint' }, snapshot?.models?.embedding === 'idle' ? '模型按需加载，首次检索时启动' : snapshot?.models?.embedding === 'error' ? (snapshot?.models?.error || '向量模型不可用，检索退到关键字') : '向量模型已就绪'),
+            // A width mismatch is invisible without this: writes still succeed, but every row lands
+            // with embedded=0 and search silently stays on keywords. The code is the only signal.
+            snapshot?.store?.embedding_error_code
+              ? h('div', { className: 'mz-hint' }, `向量写入被拒绝：${snapshot.store.embedding_error_code === 'MEMPALACE_SPACE_MISMATCH' ? `维度与活动空间不符（期望 ${snapshot?.store?.space?.dim ?? '?'}）——检查 embeddingDim 是否与模型一致` : snapshot.store.embedding_error_code}；新记忆只会进关键字索引`)
+              : null,
+            h('div', { className: 'mz-hint' },
+              snapshot?.fts?.enabled
+                ? `关键字索引已启用${snapshot?.fts?.trigram ? '（含中文 trigram）' : '（中文 trigram 不可用：中文检索会退到子串匹配，重建索引可恢复）'}`
+                : '关键字索引未启用'))),
         stats && stats.oldest ? h('div', { className: 'mz-hint' }, `时间范围：${fmtDay(stats.oldest)} → ${fmtDay(stats.newest)} · 平均 ${stats.avgContentLength} 字符/条`) : null,
         h(Card, { title: '最近 28 天活动' }, h(Sparkline, { timeline: stats?.timeline })),
         h('div', { className: 'mz-grid' },
@@ -293,6 +359,9 @@ window.__ModuleLoader__.load({
       const [offset, setOffset] = useState(0)
       const [expanded, setExpanded] = useState('')
       const [error, setError] = useState('')
+      // Without this flag the tab renders nothing while the first request is in flight, so a
+      // slow load and an empty archive look identical — the user cannot tell "wait" from "gone".
+      const [loading, setLoading] = useState(true)
       const limit = 20
       const load = useCallback(async () => {
         const params = new URLSearchParams({ limit: String(limit), offset: String(offset), sort: filters.sort })
@@ -300,12 +369,15 @@ window.__ModuleLoader__.load({
         if (filters.topic) params.set('topic', filters.topic)
         if (filters.source) params.set('source', filters.source)
         if (filters.q) params.set('q', filters.q)
+        setLoading(true)
         try {
           setData(await request(`/memories?${params.toString()}`))
           setError('')
         } catch (failure) {
           setError(failure.message)
           setData(null)
+        } finally {
+          setLoading(false)
         }
       }, [project, filters.topic, filters.source, filters.q, filters.sort, offset])
       useEffect(() => {
@@ -317,9 +389,20 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null,
         h(Card, { title: '筛选' },
           h('div', { className: 'mz-row' },
-            h(Field, { label: '项目' }, h('input', { value: project, placeholder: '全部项目', onChange: event => { setProject(event.target.value.trim()); setOffset(0) } })),
-            h(Field, { label: '话题' }, h('input', { value: filters.topic, placeholder: '全部话题', onChange: event => { setFilters({ ...filters, topic: event.target.value }); setOffset(0) } })),
-            h(Field, { label: '来源' }, h('input', { value: filters.source, placeholder: '全部来源', onChange: event => { setFilters({ ...filters, source: event.target.value }); setOffset(0) } })),
+            // These three are exact matches against a small enumerated set. As bare text
+            // inputs a plausible typo (`QQ` for `qq`, a trailing space, `actmem_archive`)
+            // silently returned zero rows with no explanation, which reads as "my memories
+            // are gone". Datalists offer the values that actually exist while still
+            // allowing a free-form filter.
+            h(Field, { label: '项目' }, h(React.Fragment, null,
+              h('input', { list: 'mz-projects', value: project, placeholder: '全部项目', onChange: event => { setProject(event.target.value.trim()); setOffset(0) } }),
+              h('datalist', { id: 'mz-projects' }, Object.keys(snapshot?.stats?.projects ?? {}).map(name => h('option', { key: name, value: name }))))),
+            h(Field, { label: '话题' }, h(React.Fragment, null,
+              h('input', { list: 'mz-topics', value: filters.topic, placeholder: '全部话题', onChange: event => { setFilters({ ...filters, topic: event.target.value }); setOffset(0) } }),
+              h('datalist', { id: 'mz-topics' }, Object.keys(snapshot?.stats?.topics ?? {}).map(name => h('option', { key: name, value: name }))))),
+            h(Field, { label: '来源' }, h(React.Fragment, null,
+              h('input', { list: 'mz-sources', value: filters.source, placeholder: '全部来源', onChange: event => { setFilters({ ...filters, source: event.target.value }); setOffset(0) } }),
+              h('datalist', { id: 'mz-sources' }, Object.keys(snapshot?.stats?.sources ?? {}).map(name => h('option', { key: name, value: name }))))),
             h(Field, { label: '关键字' }, h('input', { value: filters.q, placeholder: '内容包含…', onChange: event => { setFilters({ ...filters, q: event.target.value }); setOffset(0) } })),
             h(Field, { label: '排序' }, h('select', { value: filters.sort, onChange: event => { setFilters({ ...filters, sort: event.target.value }); setOffset(0) } },
               h('option', { value: 'newest' }, '最新优先'),
@@ -329,7 +412,18 @@ window.__ModuleLoader__.load({
         h(Card, { title: '只读归档' },
           h('p', { className: 'mz-hint' }, '记忆由 ActMem 写入；这里只展示和检索归档，不提供新增或删除。')),
         h(Failure, { error, onRetry: load }),
-        data && data.items.length === 0 ? h(Empty, null, '当前筛选下没有记忆。') : null,
+        data && data.items.length === 0 ? (() => {
+          // Say which filters are actually narrowing the result. "没有记忆" alone leaves
+          // the user guessing which of four fields to clear — and a typo in an exact-match
+          // field looks identical to an empty archive.
+          const active = [project && `项目「${project}」`, filters.topic && `话题「${filters.topic}」`,
+            filters.source && `来源「${filters.source}」`, filters.q && `关键字「${filters.q}」`].filter(Boolean)
+          return h(Empty, null, active.length === 0
+            ? '归档里还没有记忆。'
+            : `当前筛选（${active.join('、')}）没有匹配到记忆。清空筛选或检查拼写后重试。`)
+        })() : null,
+        // Only when there is nothing to show yet: a refresh with stale data keeps the list.
+        loading && !data && !error ? h('p', { className: 'mz-hint' }, '正在读取记忆…') : null,
         data ? h('div', { className: 'mz-list' },
           data.items.map(item => h('article', { key: item.id, className: 'mz-rec' },
             h('div', { className: 'mz-row between' },
@@ -337,6 +431,10 @@ window.__ModuleLoader__.load({
                 h(Badge, null, item.project),
                 h(Badge, null, item.topic),
                 h(Badge, { kind: item.embedded ? 'ok' : 'warn' }, item.embedded ? '已向量化' : '关键字'),
+                // Sensitive rows are shown (browsing your own archive is an explicit act) but
+                // marked, so the screen makes clear what it is — and recall/search/tunnel never
+                // hand these rows to a model or an injection.
+                item.sensitive ? h(Badge, { kind: 'warn' }, '敏感内容') : null,
                 h('span', null, item.source),
                 h('span', null, fmtTime(item.timestamp))),
               h('div', { className: 'mz-row' },
@@ -351,7 +449,7 @@ window.__ModuleLoader__.load({
             button('下一页', () => setOffset(offset + limit), { disabled: offset + limit >= data.total }))) : null)
     }
 
-    function SearchTab({ project, notify }) {
+    function SearchTab({ snapshot, project, notify }) {
       const [query, setQuery] = useState('')
       const [filters, setFilters] = useState({ project, topic: '', n_results: 8 })
       const [result, setResult] = useState(null)
@@ -387,15 +485,26 @@ window.__ModuleLoader__.load({
         h(Card, { title: '语义搜索' },
           h('div', { className: 'mz-row' },
             h(Field, { label: '查询', style: { flex: '3 1 260px' } }, h('input', { value: query, placeholder: '例如：我们上次怎么解决登录过期？', onChange: event => setQuery(event.target.value), onKeyDown: event => { if (event.key === 'Enter') void search() } })),
-            h(Field, { label: '项目' }, h('input', { value: filters.project, placeholder: '全部项目', onChange: event => setFilters({ ...filters, project: event.target.value }) })),
-            h(Field, { label: '话题' }, h('input', { value: filters.topic, placeholder: '全部话题', onChange: event => setFilters({ ...filters, topic: event.target.value }) })),
+            h(Field, { label: '项目' }, h(React.Fragment, null,
+              h('input', { list: 'mz-search-projects', value: filters.project, placeholder: '全部项目', onChange: event => setFilters({ ...filters, project: event.target.value }) }),
+              h('datalist', { id: 'mz-search-projects' }, Object.keys(snapshot?.stats?.projects ?? {}).map(name => h('option', { key: name, value: name }))))),
+            h(Field, { label: '话题' }, h(React.Fragment, null,
+              h('input', { list: 'mz-search-topics', value: filters.topic, placeholder: '全部话题', onChange: event => setFilters({ ...filters, topic: event.target.value }) }),
+              h('datalist', { id: 'mz-search-topics' }, Object.keys(snapshot?.stats?.topics ?? {}).map(name => h('option', { key: name, value: name }))))),
             h(Field, { label: '结果数' }, h('input', { type: 'number', min: 1, max: 20, value: filters.n_results, onChange: event => setFilters({ ...filters, n_results: event.target.value }) })),
             h('div', { className: 'mz-field' }, h('span', null, '操作'), h('div', { className: 'mz-row' },
               button(busy ? '搜索中…' : '搜索', search, { kind: 'primary', disabled: busy || !query.trim() }),
               busy ? button('取消', () => controller.current?.abort()) : null)))),
         h(Failure, { error }),
         result ? h(Card, { title: `结果（${result.results.length}）`, actions: result.mode === 'keyword' ? h(Badge, { kind: 'warn' }, '关键字回退') : h(Badge, { kind: 'ok' }, result.mode === 'mixed' ? '语义 + 关键字' : '语义') },
-          result.results.length === 0 ? h(Empty, null, '没有匹配的记忆。') : result.results.map(item => h('article', { key: item.id, className: 'mz-rec' },
+          result.results.length === 0 ? (() => {
+            const active = [result.filters?.project && `项目「${result.filters.project}」`,
+              result.filters?.topic && `话题「${result.filters.topic}」`].filter(Boolean)
+            const mode = result.mode === 'keyword' ? '（关键字检索）' : ''
+            return h(Empty, null, active.length === 0
+              ? `没有匹配的记忆${mode}。`
+              : `在当前筛选（${active.join('、')}）下没有匹配的记忆${mode}；清空筛选或检查拼写后重试。`)
+          })() : result.results.map(item => h('article', { key: item.id, className: 'mz-rec' },
             h('div', { className: 'mz-row between' },
               h('div', { className: 'mz-meta' }, h(Badge, null, item.project), h(Badge, null, item.topic), h('span', null, fmtTime(item.timestamp))),
               h('div', { className: 'mz-row' },
@@ -560,14 +669,21 @@ window.__ModuleLoader__.load({
         h(Card, { title: '实体列表', actions: h('div', { className: 'mz-row' },
           h('input', { value: entityQuery, placeholder: '搜索实体', onChange: event => setEntityQuery(event.target.value) }),
           button('刷新', loadEntities)) },
-          entities.length === 0 ? h(Empty, null, '还没有实体。先添加实体或直接写入一条事实。') : h('div', { className: 'mz-scroll' },
+          entities.length === 0 ? h(Empty, null, '还没有实体。先添加实体或直接写入一条事实。') : h('div', { className: 'mz-scroll mz-scroll-capped' },
             h('table', { className: 'mz-table' },
-              h('thead', null, h('tr', null, h('th', null, '名称'), h('th', null, '类型'), h('th', null, '事实数'), h('th', null, '操作'))),
+              // Entity names are free text and can run to hundreds of characters, so they
+              // take the flexible column while type/count/action stay narrow. Without this
+              // the name column squeezed `unknown` into `unkno / wn`.
+              h('thead', null, h('tr', null,
+                h('th', { className: 'mz-col-name' }, '名称'),
+                h('th', { className: 'mz-col-narrow' }, '类型'),
+                h('th', { className: 'mz-col-narrow' }, '事实数'),
+                h('th', { className: 'mz-col-narrow' }, '操作'))),
               h('tbody', null, entities.map(entity => h('tr', { key: entity.id, className: selected === entity.name ? 'on' : undefined },
-                h('td', null, entity.name),
-                h('td', null, entity.type),
-                h('td', null, entity.facts),
-                h('td', null, button(selected === entity.name ? '已选中' : '查看', () => setSelected(entity.name), { kind: 'link' })))))))),
+                h('td', { className: 'mz-col-name' }, entity.name),
+                h('td', { className: 'mz-col-narrow' }, entity.type || '—'),
+                h('td', { className: 'mz-col-narrow' }, entity.facts),
+                h('td', { className: 'mz-col-narrow' }, button(selected === entity.name ? '已选中' : '查看', () => setSelected(entity.name), { kind: 'link' })))))))),
         h(Card, { title: '新增实体' },
           h('div', { className: 'mz-row' },
             h(Field, { label: '名称' }, h('input', { value: entityDraft.name, onChange: event => setEntityDraft({ ...entityDraft, name: event.target.value }) })),
@@ -668,7 +784,7 @@ window.__ModuleLoader__.load({
                 key: `${edge.topic}-${index}`,
                 d: `M ${edge.x1} ${edge.y1} Q ${edge.cx} ${edge.cy} ${edge.x2} ${edge.y2}`,
                 fill: 'none',
-                stroke: selectedEdge === edge ? 'var(--dsw-alias-state-business-primary)' : 'var(--dsw-alias-border-l3)',
+                stroke: selectedEdge === edge ? 'var(--mz-chart)' : 'var(--dsw-alias-border-l3)',
                 strokeWidth: selectedEdge === edge ? edge.width + 2 : edge.width,
                 strokeOpacity: hoveredNode && hoveredNode !== edge.projectA && hoveredNode !== edge.projectB ? 0.2 : 0.75,
                 style: { cursor: 'pointer' },
@@ -688,7 +804,7 @@ window.__ModuleLoader__.load({
               h('circle', {
                 cx: node.x, cy: node.y, r: layout.nodeRadius(node.memoryCount),
                 fill: hoveredNode === node.name ? 'var(--dsw-alias-interactive-bg-hover-solid)' : 'var(--dsw-alias-bg-layer-2)',
-                stroke: 'var(--dsw-alias-state-business-primary)',
+                stroke: 'var(--mz-chart)',
                 strokeWidth: hoveredNode === node.name ? 3 : 1.5,
               }),
               h('text', { x: node.x, y: node.y + 4, textAnchor: 'middle', fontSize: 12, fill: 'var(--dsw-alias-label-primary)' }, node.name.slice(0, 14)),
@@ -740,29 +856,40 @@ window.__ModuleLoader__.load({
             h('div', { className: 'mz-field' }, h('span', null, '操作'), button('读取', load))),
           h('p', { className: 'mz-hint' }, '日记为只读归档：写入已退役，新的个人记忆由 ActMem 提交。')),
         h(Failure, { error, onRetry: load }),
-        entries ? h(Card, { title: `最近 ${entries.length} 条（按时间正序）`, actions: button('刷新', load) },
-          entries.length === 0 ? h(Empty, null, '还没有日记条目。') : entries.map(entry => h('article', { key: entry.id, className: 'mz-rec' },
-            h('div', { className: 'mz-meta' }, h(Badge, null, entry.topic), h('span', null, fmtTime(entry.timestamp))),
-            h('p', { className: 'mz-text' }, entry.text)))) : null)
+        // `entries === null` means "not loaded yet". Rendering nothing left the tab blank on
+        // first open, indistinguishable from an empty diary.
+        entries === null
+          ? h(Card, { title: '日记', actions: button('刷新', load) }, h('p', { className: 'mz-hint' }, '正在读取日记…'))
+          : h(Card, { title: `最近 ${entries.length} 条（按时间正序）`, actions: button('刷新', load) },
+            entries.length === 0 ? h(Empty, null, '还没有日记条目。') : entries.map(entry => h('article', { key: entry.id, className: 'mz-rec' },
+              h('div', { className: 'mz-meta' }, h(Badge, null, entry.topic), h('span', null, fmtTime(entry.timestamp))),
+              h('p', { className: 'mz-text' }, entry.text)))))
     }
 
     function SettingsTab({ snapshot, refreshStatus, notify }) {
       const [config, setConfig] = useState(null)
-      const [diagnostics, setDiagnostics] = useState(null)
+      // The whole `/config` response. Named `settingsFeed` rather than `diagnostics` because
+      // that name once made a reader (me) take `X.paths` for a snapshot field, and "fix" code
+      // that was already correct. This variable is not the status diagnostics field.
+      const [settingsFeed, setSettingsFeed] = useState(null)
       const [error, setError] = useState('')
       const [busy, setBusy] = useState('')
       const [importSummary, setImportSummary] = useState(null)
       const [probe, setProbe] = useState(null)
+      const [backups, setBackups] = useState(null)
       const fileRef = useRef(null)
       const load = useCallback(async () => {
         try {
           const data = await request('/config')
           setConfig(data.config)
-          setDiagnostics(data)
+          setSettingsFeed(data)
           setError('')
         } catch (failure) { setError(failure.message) }
       }, [])
-      useEffect(() => { void load() }, [load])
+      const loadBackups = useCallback(async () => {
+        try { setBackups(await request('/backups')) } catch (failure) { notify('error', failure.message) }
+      }, [notify])
+      useEffect(() => { void load(); void loadBackups() }, [load, loadBackups])
       async function save() {
         setBusy('save')
         try {
@@ -839,18 +966,33 @@ window.__ModuleLoader__.load({
         h(Failure, { error, onRetry: load }),
         h(Card, { title: '行为设置' },
           h('div', { className: 'mz-row' },
-            h('label', { className: 'mz-check' }, toggle('topicInferenceEnabled'), '本地话题推断')),
+            h('label', { className: 'mz-check' }, toggle('topicInferenceEnabled'), '本地话题推断'),
+            h(Field, { label: '推断等待上限（毫秒，0=不等待）' }, h('input', { type: 'number', min: 0, max: 5000, step: 50, value: config.topicInferenceTimeoutMs, onChange: event => setConfig({ ...config, topicInferenceTimeoutMs: Number(event.target.value) }) }))),
+          h('p', { className: 'mz-hint' }, '开启后写入时会用本地话题模型给记忆归类；推断是附加信息，超过等待上限就记为 general，绝不让保存变慢。'),
           h('div', { className: 'mz-row' },
             h(Field, { label: '预览 token 上限' }, h('input', { type: 'number', min: 64, max: 8000, value: config.wakeUpMaxTokens, onChange: event => setConfig({ ...config, wakeUpMaxTokens: Number(event.target.value) }) })),
             h(Field, { label: '默认项目（留空用会话）' }, h('input', { value: config.defaultProject || '', onChange: event => setConfig({ ...config, defaultProject: event.target.value.trim() || null }) })),
             h(Field, { label: '去重阈值' }, h('input', { type: 'number', min: 0, max: 1, step: 0.05, value: config.dedupeThreshold, onChange: event => setConfig({ ...config, dedupeThreshold: Number(event.target.value) }) }))),
+          h('h3', null, '自动召回'),
+          // The two toggles get their own row. Sharing a row with number fields pushed
+          // the field labels above the toggles and left a wall of unlabelled controls.
           h('div', { className: 'mz-row' },
             h('label', { className: 'mz-check' }, toggle('recallInjectionEnabled'), '自动想起相关旧事'),
-            h('label', { className: 'mz-check' }, toggle('recallExcludeSensitive'), '自动召回跳过敏感记忆'),
+            h('label', { className: 'mz-check' }, toggle('recallExcludeSensitive'), '自动召回跳过敏感记忆')),
+          h('div', { className: 'mz-row' },
             h(Field, { label: '召回条数上限' }, h('input', { type: 'number', min: 1, max: 8, value: config.recallTopK, onChange: event => setConfig({ ...config, recallTopK: Number(event.target.value) }) })),
             h(Field, { label: '召回阈值（0–1）' }, h('input', { type: 'number', min: 0, max: 1, step: 0.05, value: config.recallMinScore, onChange: event => setConfig({ ...config, recallMinScore: Number(event.target.value) }) })),
-            h(Field, { label: '召回文本上限（字符）' }, h('input', { type: 'number', min: 200, max: 4000, value: config.recallMaxChars, onChange: event => setConfig({ ...config, recallMaxChars: Number(event.target.value) }) }))),
-          h('p', { className: 'mz-hint' }, '召回只是把可能相关的旧事放进上下文，并标注“不是当前事实”；阈值过高会几乎不召回，过低会塞无关内容。')),
+            h(Field, { label: '召回文本上限（字符）' }, h('input', { type: 'number', min: 200, max: 4000, value: config.recallMaxChars, onChange: event => setConfig({ ...config, recallMaxChars: Number(event.target.value) }) })),
+            h(Field, { label: '召回超时（毫秒）' }, h('input', { type: 'number', min: 100, max: 5000, step: 100, value: config.recallTimeoutMs, onChange: event => setConfig({ ...config, recallTimeoutMs: Number(event.target.value) }) })),
+            h(Field, { label: '命中最少重合（0–1）' }, h('input', { type: 'number', min: 0, max: 1, step: 0.05, value: config.recallMinCoverage, onChange: event => setConfig({ ...config, recallMinCoverage: Number(event.target.value) }) }))),
+          h('p', { className: 'mz-hint' }, '召回只是把可能相关的旧事放进上下文，并标注“不是当前事实”；阈值过高会几乎不召回，过低会塞无关内容。'),
+          h('p', { className: 'mz-hint' }, '「命中最少重合」要求这条旧事至少包含问题里的这么多比例，用来挡掉只共享一两个字的巧合命中；默认 0.35。'),
+          h('h3', null, '分块'),
+          h('div', { className: 'mz-row' },
+            h(Field, { label: '每块字符数' }, h('input', { type: 'number', min: 100, max: 10000, value: config.chunkSize, onChange: event => setConfig({ ...config, chunkSize: Number(event.target.value) }) })),
+            h(Field, { label: '块间重叠' }, h('input', { type: 'number', min: 0, max: 9999, value: config.chunkOverlap, onChange: event => setConfig({ ...config, chunkOverlap: Number(event.target.value) }) })),
+            h(Field, { label: '最小区块长度' }, h('input', { type: 'number', min: 0, max: 10000, value: config.minChunkSize, onChange: event => setConfig({ ...config, minChunkSize: Number(event.target.value) }) }))),
+          h('p', { className: 'mz-hint' }, '超长记忆按此切块，检索以块为单位；同一记忆的多块在召回里会合并成一条。重叠必须小于每块字符数。只影响此后新写入的记忆，已有分块不重算。')),
         h(Card, { title: '模型与网络' },
           h('div', { className: 'mz-row' },
             h(Field, { label: '向量来源' }, h('select', {
@@ -879,26 +1021,42 @@ window.__ModuleLoader__.load({
                 : `探测失败：${probe.error}${probe.hint ? `（${probe.hint}）` : ''}`))
             : null,
           h('div', { className: 'mz-row' },
+            h(Field, { label: '搜索默认条数' }, h('input', { type: 'number', min: 1, max: 20, value: config.searchDefaultResults, onChange: event => setConfig({ ...config, searchDefaultResults: Number(event.target.value) }) })),
+            h(Field, { label: '搜索条数上限' }, h('input', { type: 'number', min: 1, max: 50, value: config.searchMaxResults, onChange: event => setConfig({ ...config, searchMaxResults: Number(event.target.value) }) })),
             h('label', { className: 'mz-check' }, toggle('keywordsFallback'), '语义不可用时使用关键字检索'),
+            h('span', { className: 'mz-hint' }, '关闭后，向量模型不可用会直接报错，而不是静默退到关键字。'),
             button('保存设置', save, { kind: 'primary', disabled: Boolean(busy) }),
-            button(busy === 'warmup' ? '加载模型中…' : '预热模型', () => action('warmup', '/models/warmup', data => `模型状态：向量 ${data.result.embedding}，话题 ${data.result.topic}`), { disabled: Boolean(busy) }))),
+            button(busy === 'warmup' ? '加载模型中…' : '预热模型', () => action('warmup', '/models/warmup', data => {
+              // Warmup also kicks off a background reindex for rows this space has no vector
+              // for. That can take minutes on a large palace and has no progress UI, so say it
+              // rather than letting the toast imply the work finished.
+              const backlog = data.result.embedding === 'ready' ? '；缺向量的旧记忆正在后台补齐（可在「维护」里重建查看进度）' : ''
+              return `模型状态：向量 ${data.result.embedding}，话题 ${data.result.topic}${backlog}`
+            }), { disabled: Boolean(busy) })),
+          h('p', { className: 'mz-hint' }, '预热会加载模型，并在成功后自动为当前空间缺向量的记忆补齐向量；数量多时需要一段时间，期间可以正常使用面板。')),
         h(Card, { title: '向量空间' },
           h('div', { className: 'mz-meta' },
-            h(Badge, { kind: diagnostics?.space?.space_id ? 'ok' : 'warn' }, `活动空间 ${diagnostics?.space?.space_id || '未就绪'}`),
-            h(Badge, { kind: (diagnostics?.spaces?.length || 0) > 0 ? '' : 'warn' }, `${diagnostics?.spaces?.length || 0} 个空间`),
-            diagnostics?.embedding?.source
-              ? h(Badge, { kind: 'ok' }, `来源 ${diagnostics.embedding.source === 'cloud' ? '云端' : '本地'}`)
+            h(Badge, { kind: snapshot?.space?.space_id ? 'ok' : 'warn' }, `活动空间 ${snapshot?.space?.space_id || '未就绪'}`),
+            h(Badge, { kind: (snapshot?.spaces?.length || 0) > 0 ? '' : 'warn' }, `${snapshot?.spaces?.length || 0} 个空间`),
+            snapshot?.embedding?.source
+              ? h(Badge, { kind: 'ok' }, `来源 ${snapshot.embedding.source === 'cloud' ? '云端' : '本地'}`)
               : null,
-            (diagnostics?.missing_in_active_space || 0) > 0
-              ? h(Badge, { kind: 'warn' }, `${diagnostics.missing_in_active_space} 条缺当前空间向量`)
+            // The count lives at the top level / under `store`, not inside `diagnostics` (which
+            // only carries install-time facts). Reading the wrong path made this warning dead
+            // code: a palace with unindexed rows looked fully indexed.
+            (snapshot?.missing_in_active_space || snapshot?.store?.missing_in_active_space || 0) > 0
+              ? h(Badge, { kind: 'warn' }, `${snapshot.missing_in_active_space ?? snapshot.store.missing_in_active_space} 条缺当前空间向量`)
               : null),
-          (diagnostics?.spaces?.length || 0) === 0
+          (snapshot?.spaces?.length || 0) === 0
             ? h('p', { className: 'mz-hint' }, '数据层尚未就绪，暂无空间信息。')
-            : h('table', { className: 'mz-table' },
+            // Six columns need the same horizontal-scroll wrapper as every other table:
+            // without it this one wraps inside the card instead of scrolling, which on a
+            // narrow viewport collapses it into unreadable slivers.
+            : h('div', { className: 'mz-scroll' }, h('table', { className: 'mz-table' },
               h('thead', null, h('tr', null,
                 h('th', null, '空间'), h('th', null, '模型'), h('th', null, '维度'),
                 h('th', null, '向量'), h('th', null, '记忆'), h('th', null, '状态'))),
-              h('tbody', null, diagnostics.spaces.map(space => h('tr', { key: space.space_id, className: space.active ? 'on' : '' },
+              h('tbody', null, (snapshot?.spaces ?? []).map(space => h('tr', { key: space.space_id, className: space.active ? 'on' : '' },
                 h('td', null, space.space_id),
                 h('td', null, space.model),
                 h('td', null, String(space.dim)),
@@ -906,31 +1064,33 @@ window.__ModuleLoader__.load({
                 h('td', null, String(space.memories)),
                 h('td', null, space.active
                   ? h(Badge, { kind: 'ok' }, '使用中')
-                  : space.provenance === 'legacy-adopted' ? '旧库迁移' : '保留'))))),
+                  : space.provenance === 'legacy-adopted' ? '旧库迁移' : '保留')))))),
           h('p', { className: 'mz-hint' }, '切换向量来源或维度只新建/激活一个空间，旧空间的向量和正文都保留；切回来无需重建。')),
         h(Card, { title: '诊断' },
           h('div', { className: 'mz-meta' },
             h(Badge, { kind: snapshot?.state === 'ready' ? 'ok' : 'warn' }, `数据层 ${snapshot?.state || 'unknown'}`),
-            h(Badge, { kind: snapshot?.models?.embedding === 'ready' ? 'ok' : 'warn' }, `向量 ${snapshot?.models?.embedding || 'idle'}`),
-            h(Badge, { kind: snapshot?.models?.topic === 'ready' ? 'ok' : 'warn' }, `话题模型 ${snapshot?.models?.topic || 'idle'}`),
+            h(Badge, { kind: backendKind(snapshot?.models?.embedding) }, `向量 ${snapshot?.models?.embedding || 'idle'}`),
+            h(Badge, { kind: backendKind(snapshot?.models?.topic) }, `话题模型 ${snapshot?.models?.topic || 'idle'}`),
             h(Badge, { kind: snapshot?.embedding?.source === 'cloud' ? 'ok' : '' }, `来源 ${snapshot?.embedding?.source === 'cloud' ? '云端' : '本地'}`),
             snapshot?.recall?.enabled
               ? h(Badge, { kind: 'ok' }, `召回 注入 ${snapshot.recall.injected || 0} 次 / 兜底 ${snapshot.recall.timeouts || 0} 次`)
               : h(Badge, { kind: 'warn' }, '召回已关闭')),
-          snapshot?.models?.errorCode
+          // `models` carries `error` (a message string) — never `errorCode` / `hint`. Reading the
+          // latter two made this block dead code, so a broken embedder showed no alert at all.
+          // The typed code lives under `store.embedding_error_code`; show whichever exists.
+          (snapshot?.models?.error || snapshot?.store?.embedding_error_code)
             ? h('div', { className: 'mz-alert danger block' },
-              h('span', null, `向量不可用（${snapshot.models.errorCode}）：${snapshot.models.error || '未知错误'}`),
-              snapshot.models.hint ? h('span', { className: 'mz-hint' }, snapshot.models.hint) : null)
+              h('span', null, `向量不可用${snapshot?.store?.embedding_error_code ? `（${snapshot.store.embedding_error_code}）` : ''}：${snapshot?.models?.error || '未知错误'}`))
             : null,
           snapshot?.error ? h('div', { className: 'mz-alert danger' }, snapshot.error) : null,
           snapshot?.hint ? h('div', { className: 'mz-alert warn' }, snapshot.hint) : null,
-          diagnostics?.retirement?.warnings?.length
-            ? h('div', { className: 'mz-alert warn block' }, `旧状态迁移警告：${diagnostics.retirement.warnings.join('；')}`)
+          settingsFeed?.retirement?.warnings?.length
+            ? h('div', { className: 'mz-alert warn block' }, `旧状态迁移警告：${settingsFeed.retirement.warnings.join('；')}`)
             : null,
-          diagnostics?.paths ? h('div', { className: 'mz-hint mz-col' },
-            h('span', null, `状态目录：${diagnostics.paths.stateDir}`),
-            h('span', null, `数据库：${diagnostics.paths.dbPath}`)) : null,
-          diagnostics?.diagnostics ? h('pre', { className: 'mz-pre' }, JSON.stringify(diagnostics.diagnostics, null, 2)) : h('p', { className: 'mz-hint' }, '未找到 setup 诊断文件；运行 npm run setup:mempalace 后重启服务。'),
+          settingsFeed?.paths ? h('div', { className: 'mz-hint mz-col' },
+            h('span', null, `状态目录：${settingsFeed.paths.stateDir}`),
+            h('span', null, `数据库：${settingsFeed.paths.dbPath}`)) : null,
+          settingsFeed?.diagnostics ? h('pre', { className: 'mz-pre' }, JSON.stringify(settingsFeed.diagnostics, null, 2)) : h('p', { className: 'mz-hint' }, '未找到 setup 诊断文件；运行 npm run setup:mempalace 后重启服务。'),
           h('p', { className: 'mz-hint' }, '模型首次使用时会下载到缓存目录；中国网络可使用 https://hf-mirror.com。本插件不再记录对话；新个人记忆由 ActMem 写入，历史归档仍可检索。')),
         h(Card, { title: '导入 / 导出' },
           h('div', { className: 'mz-row' },
@@ -941,7 +1101,34 @@ window.__ModuleLoader__.load({
         h(Card, { title: '维护' },
           h('div', { className: 'mz-row' },
             button(busy === 'reindex' ? '重建中…' : '重建缺失向量', () => action('reindex', '/reindex', data => `重建完成：更新 ${data.updated}，失败 ${data.failed}`), { disabled: Boolean(busy) }),
-            button(busy === 'vacuum' ? '整理中…' : '整理数据库（VACUUM）', () => action('vacuum', '/maintenance/vacuum', '数据库已整理'), { disabled: Boolean(busy) }))))
+            button(busy === 'vacuum' ? '整理中…' : '整理数据库（VACUUM）', () => action('vacuum', '/maintenance/vacuum', '数据库已整理'), { disabled: Boolean(busy) })),
+          // Import snapshots automatically; this is the manual one, and the list says
+          // what is actually on disk so "I have a backup" is a fact rather than a hope.
+          h('div', { className: 'mz-row' },
+            button(busy === 'backup' ? '备份中…' : '立即备份', () => action('backup', '/backups', data => `已备份 ${data.backup.rows} 条到 ${data.backup.path}`), { disabled: Boolean(busy) }),
+            button('刷新备份列表', loadBackups, { disabled: Boolean(busy) })),
+          backups ? (backups.error
+            // "No backups" and "cannot read the backups" must never look the same: the second
+            // one means the files may still be there, and acting on the first could be fatal.
+            ? h('div', { className: 'mz-alert danger' },
+              h('div', null, backups.error),
+              backups.hint ? h('div', { className: 'mz-hint' }, backups.hint) : null)
+            : backups.backups.length === 0
+            ? h('p', { className: 'mz-hint' }, `还没有备份。备份目录：${backups.dir}`)
+            : h('div', { className: 'mz-col' },
+              h('p', { className: 'mz-hint' }, `备份目录：${backups.dir}（按时间倒序，最新在前）`),
+              backups.backups.slice(0, 8).map(entry => h('div', { key: entry.name, className: 'mz-row between' },
+                h('span', { className: 'mz-mono' }, entry.name),
+                h('span', { className: 'mz-hint' }, `${entry.sizeKb} KB · ${fmtTime(entry.createdAt)}`))),
+              backups.backups.length > 8 ? h('p', { className: 'mz-hint' }, `另有 ${backups.backups.length - 8} 份较早的备份未列出`) : null))
+            : null),
+        // The pre-migration snapshot is not a regular backup: it is the one file that predates the
+        // in-place schema/space rewrite. `status()` has carried its path all along, but nobody
+        // showed it, so the one restore point that matters was invisible.
+        snapshot?.store?.migration_backup
+          ? h('p', { className: 'mz-hint' }, `迁移前快照：${snapshot.store.migration_backup}（升级时自动生成；恢复时用它覆盖 mempalace/memories.db）`)
+          : null,
+          h('p', { className: 'mz-hint' }, '导入前会自动备份一次；备份是数据库快照，需要恢复时停服后用它覆盖 mempalace/memories.db。'))
     }
 
     function MempalacePanel() {
@@ -969,7 +1156,7 @@ window.__ModuleLoader__.load({
       let content = null
       if (tab === 'overview') content = h(OverviewTab, { snapshot, refreshStatus, notify })
       else if (tab === 'memories') content = h(MemoriesTab, { snapshot, project: memoryProject, setProject: setMemoryProject })
-      else if (tab === 'search') content = h(SearchTab, { project: memoryProject, notify })
+      else if (tab === 'search') content = h(SearchTab, { snapshot, project: memoryProject, notify })
       else if (tab === 'knowledge') content = h(KnowledgeTab, { project: memoryProject, notify })
       else if (tab === 'palace') content = h(PalaceTab, { notify, onOpenProject: openProject })
       else if (tab === 'diary') content = h(DiaryTab)
@@ -993,9 +1180,11 @@ window.__ModuleLoader__.load({
       const dots = [
         h('span', { key: 'backend', className: `mz-dot ${snapshot?.state === 'ready' ? 'ok' : snapshot ? 'warn' : ''}` },
           snapshot ? `数据层 ${snapshot.state}` : '正在读取状态'),
-        h('span', { key: 'total', className: 'mz-dot' }, `记忆 ${snapshot?.stats?.total ?? 0} 条`),
-        h('span', { key: 'embed', className: `mz-dot ${snapshot?.models?.embedding === 'ready' ? 'ok' : 'warn'}` },
-          `向量 ${snapshot?.models?.embedding || 'idle'}`),
+        // Same number as the overview card, which labels it 「条（含分块）」. Saying just
+        // "N 条" here invites reading it as "N memories" — a long memory occupies several rows.
+        h('span', { key: 'total', className: 'mz-dot' }, `记忆 ${snapshot?.stats?.total ?? 0} 条（含分块）`),
+        h('span', { key: 'embed', className: `mz-dot ${backendKind(snapshot?.models?.embedding)}` },
+          `向量 ${snapshot?.models?.embedding === 'idle' ? 'idle（按需加载）' : snapshot?.models?.embedding || 'idle'}`),
         statusError ? h('span', { key: 'status', className: 'mz-dot bad' }, '状态读取失败') : null,
       ].filter(Boolean)
       return h('main', { className: 'mempalace-panel' },
@@ -1011,7 +1200,27 @@ window.__ModuleLoader__.load({
         h('div', { className: 'mz-alerts' },
           statusError ? h('div', { className: 'mz-alert danger', role: 'alert' },
             h('span', null, statusError),
-            button('重试', refreshStatus, { kind: 'quiet' })) : null),
+            button('重试', refreshStatus, { kind: 'quiet' })) : null,
+          // A degraded data layer is recoverable: fix the file or the dependencies, then
+          // reopen without restarting DSH. `service.retry()` existed for this and had no
+          // caller, so the only way out of a degraded palace used to be a full restart.
+          // Same distinction as the overview banner: idle/loading are transient, not failures.
+          snapshot && snapshot.state !== 'ready' && snapshot.state !== 'idle' && snapshot.state !== 'loading' && !statusError
+            ? h('div', { className: 'mz-alert danger', role: 'alert' },
+            h('div', { className: 'mz-col' },
+              h('strong', null, `数据层不可用（${snapshot.state}）`),
+              snapshot.error ? h('span', null, snapshot.error) : null,
+              snapshot.hint ? h('span', { className: 'mz-hint' }, snapshot.hint) : null),
+            button('重新打开数据层', async () => {
+              setStatusError('')
+              try {
+                await request('/retry', {})
+                notify('ok', '数据层已重新打开')
+              } catch (failure) {
+                notify('error', `重新打开失败：${failure.message}`)
+              }
+              await refreshStatus()
+            }, { kind: 'quiet' })) : null),
         h('div', { className: 'mz-tabs', role: 'tablist', 'aria-label': '记忆宫殿导航' },
           tabItems.map((item, index) => h('button', {
             key: item.id,

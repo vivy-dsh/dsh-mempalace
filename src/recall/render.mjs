@@ -16,10 +16,17 @@ function lineFor(item) {
   const room = [item.project, item.topic].filter(Boolean).join('/')
   const score = Number(item.score)
   const badge = Number.isFinite(score) ? ` (${score.toFixed(2)})` : ''
+  // A long memory is stored as several rows. When the recalled text is one of them the
+  // model is reading an excerpt, not the whole note — saying so costs four characters
+  // and stops "the rest was never mentioned" from being read as "the rest never
+  // happened". The head chunk (index 0) is the entry point and needs no marker.
+  const chunk = Number(item.chunk_index)
+  const excerpt = Number.isInteger(chunk) && chunk > 0 ? `（第 ${chunk + 1} 段，节选）` : ''
   const content = String(item.text ?? '').replace(/\s+/g, ' ').trim()
   const body = content.length > MAX_LINE_CHARS ? `${content.slice(0, MAX_LINE_CHARS)}…` : content
   const head = [room && `[${room}]`, date].filter(Boolean).join(' ')
-  return head ? `- ${head}${badge} ${body}` : `- ${body}`
+  const prefix = excerpt ? `${excerpt} ` : ''
+  return head ? `- ${head}${badge} ${prefix}${body}` : `- ${prefix}${body}`
 }
 
 /**

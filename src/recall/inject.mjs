@@ -59,6 +59,7 @@ export function createRecallInjection({ config, recall, logger = console } = {})
   const fingerprint = () => JSON.stringify([
     config.recallTopK,
     config.recallMinScore,
+    config.recallMinCoverage,
     config.recallMaxChars,
     config.recallExcludeSensitive,
     config.embeddingSource,

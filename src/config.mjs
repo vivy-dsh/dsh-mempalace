@@ -4,6 +4,7 @@ import * as path from 'node:path'
 export const DEFAULTS = Object.freeze({
   wakeUpMaxTokens: 800,
   topicInferenceEnabled: true,
+  topicInferenceTimeoutMs: 250,
   defaultProject: null,
   dedupeThreshold: 0.9,
   searchDefaultResults: 5,
@@ -28,6 +29,7 @@ export const DEFAULTS = Object.freeze({
   recallInjectionEnabled: true,
   recallTopK: 4,
   recallMinScore: 0.4,
+  recallMinCoverage: 0.35,
   recallMaxChars: 600,
   recallTimeoutMs: 1200,
   recallExcludeSensitive: true,
@@ -76,6 +78,7 @@ export function validateConfig(input) {
   const config = {
     wakeUpMaxTokens: integer(input.wakeUpMaxTokens, 'wakeUpMaxTokens', 64, 8000, 800),
     topicInferenceEnabled: boolean(input.topicInferenceEnabled, 'topicInferenceEnabled'),
+    topicInferenceTimeoutMs: integer(input.topicInferenceTimeoutMs, 'topicInferenceTimeoutMs', 0, 5000),
     defaultProject: input.defaultProject === null || input.defaultProject === undefined
       ? null
       : text(input.defaultProject, 'defaultProject'),
@@ -99,6 +102,7 @@ export function validateConfig(input) {
     recallInjectionEnabled: boolean(input.recallInjectionEnabled, 'recallInjectionEnabled'),
     recallTopK: integer(input.recallTopK, 'recallTopK', 1, 8),
     recallMinScore: Number(input.recallMinScore),
+    recallMinCoverage: Number(input.recallMinCoverage),
     recallMaxChars: integer(input.recallMaxChars, 'recallMaxChars', 200, 4000),
     recallTimeoutMs: integer(input.recallTimeoutMs, 'recallTimeoutMs', 100, 5000),
     recallExcludeSensitive: boolean(input.recallExcludeSensitive, 'recallExcludeSensitive'),
@@ -112,6 +116,9 @@ export function validateConfig(input) {
   }
   if (!Number.isFinite(config.recallMinScore) || config.recallMinScore < 0 || config.recallMinScore > 1) {
     fail('recallMinScore must be between 0 and 1')
+  }
+  if (!Number.isFinite(config.recallMinCoverage) || config.recallMinCoverage < 0 || config.recallMinCoverage > 1) {
+    fail('recallMinCoverage must be between 0 and 1')
   }
   if (config.chunkOverlap >= config.chunkSize) fail('chunkOverlap must be smaller than chunkSize')
   if (config.minChunkSize > config.chunkSize) fail('minChunkSize must not exceed chunkSize')

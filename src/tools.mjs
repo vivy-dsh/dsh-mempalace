@@ -44,9 +44,22 @@ function invalid(message) {
   throw error
 }
 
+/**
+ * Flatten a thrown value into an error a tool caller can act on.
+ *
+ * The message carries the hint (the tool pipeline renders only `message`), and `code` is
+ * carried across as well: without it a caller cannot tell "retry later" (an upstream outage)
+ * from "fix the request" (bad arguments). Dropping it made every failure look alike.
+ */
 function wrapError(error) {
   const hint = typeof error?.hint === 'string' && error.hint.length > 0 ? ` — ${error.hint}` : ''
-  return new Error(`${errorMessage(error)}${hint}`)
+  const wrapped = new Error(`${errorMessage(error)}${hint}`)
+  if (typeof error?.code === 'string' && error.code) {
+    wrapped.code = error.code
+    // HTTP status is the other half of "is this my fault", so keep it when present.
+    if (typeof error?.status === 'number') wrapped.status = error.status
+  }
+  return wrapped
 }
 
 function requireString(args, name, { max = 20_000 } = {}) {
@@ -136,7 +149,18 @@ export function createTools(service) {
               n_results: optionalNumber(args, 'n_results', { min: 1, max: 20 }),
             })
             if (search.results.length === 0) {
-              return result(`No memories found for: "${query}"`, { action, mode: search.mode, count: 0 })
+              // A dead end is the most common failure the model hits, and "no results" alone
+              // leaves it stuck: it either gives up or retries with the same words. Name the
+              // two moves that actually work — widen the search, or look at what exists.
+              const hint = search.mode === 'keyword'
+                ? '（正在用关键字回退检索：向量模型不可用，措辞对不上就搜不到）'
+                : ''
+              return result(
+                `No memories found for: "${query}"${hint}\n`
+                + '可以试试：放宽关键词（少几个修饰词）；用 action:"recall" 按项目/话题看最近记忆；'
+                + '或用 memory_browse action:"taxonomy" 先看看归档里有什么项目与话题。',
+                { action, mode: search.mode, count: 0 },
+              )
             }
             const text = [
               `Found ${search.results.length} memories for "${query}" (${search.mode} search):`,
@@ -153,7 +177,12 @@ export function createTools(service) {
             n_results: optionalNumber(args, 'n_results', { min: 1, max: 50 }),
           })
           if (recall.results.length === 0) {
-            return result(`No memories found for: ${[project, topic].filter(Boolean).join('/') || 'all'}`, { action, count: 0 })
+            return result(
+              `No memories found for: ${[project, topic].filter(Boolean).join('/') || 'all'}\n`
+              + '这个范围里没有记忆。用 memory_browse action:"taxonomy" 看看实际存在的项目与话题，'
+              + '或去掉 project/topic 过滤再试。',
+              { action, count: 0 },
+            )
           }
           const label = [project, topic].filter(Boolean).join('/') || 'all projects'
           const text = [
@@ -172,8 +201,9 @@ export function createTools(service) {
       description:
         'Navigate the archive without searching: action:"status" is the store overview (totals, storage, backend health, '
         + 'graph counts); "taxonomy" is the project → topic → count tree; "rooms" lists topic rooms; "graph" is the '
-        + 'palace graph of projects and tunnels; "tunnel" reads one shared topic across two projects; '
-        + '"duplicate" checks whether content already exists before you write it. '
+        + 'palace graph of projects and tunnels; "tunnel" reads one shared topic across two projects '
+        + 'and requires topic + project_a + project_b; '
+        + '"duplicate" checks whether content already exists before you write it (requires content). '
         + 'Start with status or taxonomy when you do not yet know which project/topic to search.',
       parameters: parameters({
         action: { type: 'string', enum: ['status', 'taxonomy', 'rooms', 'graph', 'tunnel', 'duplicate'], description: 'What to look at.' },
@@ -204,7 +234,7 @@ export function createTools(service) {
               `- **Storage**: ${stats.storageSizeKb} KB`,
               `- **Sessions**: ${stats.sessions}`,
               `- **Embedding backend**: ${snapshot.models.embedding}${store.embedding_error ? ` (${store.embedding_error})` : ''}`,
-              `- **Keyword index**: ${snapshot.fts.enabled ? 'enabled' : 'disabled'}`,
+              `- **Keyword index**: ${snapshot.fts.enabled ? 'enabled' : 'disabled'}${snapshot.fts.trigram ? ' (trigram: Chinese substring search)' : ' (trigram unavailable: Chinese search degraded)'}`,
               `- **Default project**: ${snapshot.config.defaultProject || '(session project)'}`,
             )
             if (stats.oldest) lines.push(`- **Range**: ${stats.oldest} → ${stats.newest}`)
@@ -226,10 +256,15 @@ export function createTools(service) {
             if (tree.length === 0) return result('No memories stored yet.', tree)
             const lines = ['## Taxonomy']
             for (const project of tree) {
+              // `total` counts memories; a long memory occupies several rows. Say so once, at
+              // the top of the tree, instead of letting the model read the number as row count.
               lines.push(project.total === undefined
                 ? `- **${project.project}**`
-                : `- **${project.project}** (${project.total} memories)`)
-              for (const topic of project.topics) lines.push(`  - ${topic.topic}: ${topic.count}`)
+                : `- **${project.project}** (${project.total} memories${project.chunks && project.chunks !== project.total ? `, ${project.chunks} chunks` : ''})`)
+              for (const topic of project.topics) {
+                const chunkNote = topic.chunks && topic.chunks !== topic.count ? ` (${topic.chunks} chunks)` : ''
+                lines.push(`  - ${topic.topic}: ${topic.count}${chunkNote}`)
+              }
             }
             return result(truncate(lines.join('\n')), tree)
           }
@@ -263,7 +298,13 @@ export function createTools(service) {
             const projectB = normalizeProjectLabel(requireString(args, 'project_b'))
             const hits = await service.tunnel(topic, projectA, projectB, optionalNumber(args, 'n_results', { min: 1, max: 50 }))
             if (hits.length === 0) {
-              return result(`No memories found in tunnel: ${projectA} ↔ ${projectB} via "${topic}".`, { action, count: 0 })
+              // project/topic labels are normalised, so a typo silently becomes another name.
+              return result(
+                `No memories found in tunnel: ${projectA} ↔ ${projectB} via "${topic}".\n`
+                + '先确认这三个名字确实存在：memory_browse action:"graph" 列出所有项目与隧道，'
+                + 'action:"rooms" 列出话题；标签会被规范化（小写、空格转连字符）。',
+                { action, count: 0 },
+              )
             }
             const text = [`## Tunnel: ${projectA} ↔ ${projectB} via "${topic}"`, '', ...hits.map(formatMemory)].join('\n\n---\n\n')
             return result(truncate(text), { action, count: hits.length, topic, projects: [projectA, projectB] })
@@ -330,9 +371,24 @@ export function createTools(service) {
               at_time: optionalString(args, 'at_time', { max: 64 }) || undefined,
               project: optionalString(args, 'project') || undefined,
             })
-            if (!queried.entity) return result(`No entity found for "${entity}".`, queried)
+            if (!queried.entity) {
+              // Entity names are exact. A miss usually means the caller guessed the label, so
+              // point at the two actions that reveal the real ones.
+              return result(
+                `No entity found for "${entity}".\n`
+                + '实体名需精确匹配（区分大小写）。用 memory_fact action:"status" 看实体总数与谓词分布，'
+                + '或 action:"timeline" 浏览全部事实以找出正确名称。',
+                queried,
+              )
+            }
             const facts = queried.facts
-            if (facts.length === 0) return result(`Entity ${queried.entity.name} has no matching facts.`, queried)
+            if (facts.length === 0) {
+              return result(
+                `Entity ${queried.entity.name} has no matching facts${args.at_time ? ` at ${args.at_time}` : ''}.\n`
+                + `${args.at_time ? '去掉 at_time 看看现在的有效事实，或' : ''}用 action:"timeline" 看这个实体的完整历史。`,
+                queried,
+              )
+            }
             return result(truncate([`## ${queried.entity.name} (${queried.entity.type})`, '', formatFacts(facts)].join('\n')), queried)
           }
           if (action === 'invalidate') {

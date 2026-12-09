@@ -86,6 +86,14 @@ export class MempalaceService {
         chunkSize: this.config.chunkSize,
         chunkOverlap: this.config.chunkOverlap,
         minChunkSize: this.config.minChunkSize,
+        searchDefaultResults: this.config.searchDefaultResults,
+        searchMaxResults: this.config.searchMaxResults,
+        keywordsFallback: this.config.keywordsFallback,
+        // Topic inference is best-effort and must never block a write: the embedder
+        // exposes a non-blocking inferrer that throws while the model is cold.
+        topicInferenceEnabled: this.config.topicInferenceEnabled && Boolean(this.config.topicModel),
+        inferTopic: text => this.embeddings.inferTopicIfReady(text),
+        topicInferenceTimeoutMs: this.config.topicInferenceTimeoutMs,
         logger: this.logger,
       })
       try {
@@ -93,9 +101,17 @@ export class MempalaceService {
       } catch (error) {
         this.state = 'degraded'
         this.readyError = errorMessage(error)
+        // The hint must name the actual failure class. A corrupt file used to get the
+        // generic "check permissions and disk space" line, which sends the user looking in
+        // the wrong place — and corruption is recoverable from backups/, while permissions
+        // advice says nothing about that.
         this.readyHint = /better-sqlite3|sqlite-vec|Cannot find|ERR_MODULE|NODE_MODULE_VERSION/i.test(this.readyError)
           ? '原生依赖未安装或不匹配：运行 npm run setup:mempalace，然后重启服务'
-          : '检查 $DSH_HOME/mempalace 的读写权限与磁盘空间'
+          : /malformed|not a database|database disk image|SQLITE_CORRUPT/i.test(this.readyError)
+            ? `数据库文件损坏：停服后用 ${path.join(this.stateDir, 'backups')} 里最近的 memories-*.db 覆盖 memories.db，然后点「重新打开数据层」（本进程内即可恢复，无需重启；目录为空说明还没备份过）`
+            : /unable to open database|SQLITE_CANTOPEN|EACCES|EPERM|ENOSPC/i.test(this.readyError)
+              ? '检查 $DSH_HOME/mempalace 的读写权限与磁盘空间'
+              : '数据层打开失败：见 error 字段；可先运行 npm run setup:mempalace 重装依赖'
         this.logger.warn?.(`dsh-mempalace: ${this.readyError}`)
         try { store.close() } catch { /* not opened */ }
         throw error
@@ -171,7 +187,11 @@ export class MempalaceService {
   }
 
   async search(query, options = {}) {
-    return this.#withStore(store => store.search(query, options))
+    // The model's tool surface defaults to excluding sensitive rows unless the caller says
+    // otherwise, mirroring `recall`. The panel passes `excludeSensitive: false` explicitly
+    // when it shows the read-only archive, because that is the user reading their own data.
+    const excludeSensitive = options.excludeSensitive !== false && this.config.recallExcludeSensitive !== false
+    return this.#withStore(store => store.search(query, { ...options, excludeSensitive }))
   }
 
   async checkDuplicate(content, threshold) {
@@ -199,6 +219,7 @@ export class MempalaceService {
         allowVector: options.allowVector !== false,
         topK: this.config.recallTopK,
         minScore: this.config.recallMinScore,
+        minCoverage: this.config.recallMinCoverage,
         excludeSensitive: this.config.recallExcludeSensitive,
       }))
       return {
@@ -239,7 +260,7 @@ export class MempalaceService {
    * the model tools all land in `knowledge_commits` with a revision.
    */
   async knowledgeWrite(body = {}) {
-    const subjectId = await this.#localSubject('MEMPALACE_KNOWLEDGE_SUBJECT_MISMATCH',
+    const subjectId = await this.#localSubject('MEMPALACE_KNOWLEDGE_SUBJECT_UNRESOLVED',
       '无法确定本安装的 subject，知识写入已拒绝', '确认 dsh-superagent 已启动，或为本安装设置 DSH_SUBJECT_ID 后重试')
     const op = body.op
     const assetScope = String(body.assetScope ?? KNOWLEDGE_ASSET_SCOPE).trim() || KNOWLEDGE_ASSET_SCOPE
@@ -276,7 +297,13 @@ export class MempalaceService {
           properties: input.properties,
         },
       })
-      return { status: existing ? 'updated' : 'created', id: entityId, revision: view.revision }
+      // The read above is separated from the write by an await (the ledger needs its head
+      // revision), so two concurrent callers both see "absent" and both would report
+      // `created` for the same row. The ledger's effect carries `existed`, sampled inside
+      // the write transaction — that is the honest answer.
+      const effect = (view.effects ?? []).find(entry => entry.entityId === entityId)
+      const created = effect?.existed === undefined ? !existing : effect.existed === false
+      return { status: created ? 'created' : 'updated', id: entityId, revision: view.revision }
     })
   }
 
@@ -373,7 +400,7 @@ export class MempalaceService {
   }
 
   /** An archive or knowledge write is only accepted when it belongs to this installation's subject. */
-  async #localSubject(code = 'MEMPALACE_ARCHIVE_SUBJECT_MISMATCH',
+  async #localSubject(code = 'MEMPALACE_ARCHIVE_SUBJECT_UNRESOLVED',
     message = '无法确定本安装的 subject，归档已拒绝',
     hint = '确认 dsh-superagent 已启动，或为本安装设置 DSH_SUBJECT_ID 后重试') {
     if (isSubjectId(this.resolvedSubject)) return this.resolvedSubject
@@ -386,26 +413,26 @@ export class MempalaceService {
   }
 
   async knowledgeCommit(body) {
-    const subjectId = await this.#localSubject('MEMPALACE_KNOWLEDGE_SUBJECT_MISMATCH',
+    const subjectId = await this.#localSubject('MEMPALACE_KNOWLEDGE_SUBJECT_UNRESOLVED',
       '无法确定本安装的 subject，知识写入已拒绝', '确认 dsh-superagent 已启动，或为本安装设置 DSH_SUBJECT_ID 后重试')
     return this.#withStore(store => store.commitKnowledge({ ...body, subjectId }))
   }
 
   async knowledgeStatus(body) {
-    const subjectId = await this.#localSubject('MEMPALACE_KNOWLEDGE_SUBJECT_MISMATCH',
+    const subjectId = await this.#localSubject('MEMPALACE_KNOWLEDGE_SUBJECT_UNRESOLVED',
       '无法确定本安装的 subject，知识查询已拒绝', '确认 dsh-superagent 已启动，或为本安装设置 DSH_SUBJECT_ID 后重试')
     return this.#withStore(store => store.knowledgeStatus({ ...body, subjectId }))
   }
 
   /** Read-only ledger listing for the panel; it never writes a revision. */
   async listKnowledgeCommits(input = {}) {
-    const subjectId = await this.#localSubject('MEMPALACE_KNOWLEDGE_SUBJECT_MISMATCH',
+    const subjectId = await this.#localSubject('MEMPALACE_KNOWLEDGE_SUBJECT_UNRESOLVED',
       '无法确定本安装的 subject，知识查询已拒绝', '确认 dsh-superagent 已启动，或为本安装设置 DSH_SUBJECT_ID 后重试')
     return this.#withStore(store => store.listKnowledgeCommits({ ...input, subjectId }))
   }
 
   async knowledgeRollback(body) {
-    const subjectId = await this.#localSubject('MEMPALACE_KNOWLEDGE_SUBJECT_MISMATCH',
+    const subjectId = await this.#localSubject('MEMPALACE_KNOWLEDGE_SUBJECT_UNRESOLVED',
       '无法确定本安装的 subject，知识回滚已拒绝', '确认 dsh-superagent 已启动，或为本安装设置 DSH_SUBJECT_ID 后重试')
     return this.#withStore(store => store.rollbackKnowledge({ ...body, subjectId }))
   }
@@ -426,6 +453,51 @@ export class MempalaceService {
 
   async vacuum() {
     return this.#withStore(store => store.vacuum())
+  }
+
+  /**
+   * Snapshot the database on demand. Exposed because `backup()` existed with no caller:
+   * the README promised `backups/` held pre-import snapshots while nothing wrote one.
+   *
+   * @returns `{path, sizeKb, rows}` for the new snapshot.
+   */
+  async backup() {
+    return this.#withStore(store => store.backup())
+  }
+
+  /**
+   * Every snapshot on disk, newest first, so the panel can show what is recoverable.
+   *
+   * A missing directory genuinely means "no backups yet", but any *other* read failure
+   * (permissions, I/O error) must not look like an empty list — telling someone their backups
+   * are gone when they are merely unreadable is the worst possible answer for this screen.
+   * A single vanished file is skipped rather than failing the whole listing.
+   */
+  async listBackups() {
+    const dir = path.join(this.stateDir, 'backups')
+    let names = []
+    try {
+      names = fs.readdirSync(dir)
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { dir, backups: [] }
+      return {
+        dir,
+        backups: [],
+        error: `无法读取备份目录：${errorMessage(error)}`,
+        hint: '检查该目录的权限与磁盘状态；备份可能仍然存在，不要据此清空目录',
+      }
+    }
+    const backups = []
+    for (const name of names) {
+      if (!/^memories-.+\.db$/.test(name)) continue
+      const file = path.join(dir, name)
+      try {
+        const stat = fs.statSync(file)
+        backups.push({ name, path: file, sizeKb: Math.round((stat.size / 1024) * 10) / 10, createdAt: stat.mtime.toISOString() })
+      } catch { /* the file vanished between readdir and stat */ }
+    }
+    backups.sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+    return { dir, backups }
   }
 
   async warmModels() {
@@ -490,7 +562,20 @@ export class MempalaceService {
       snapshot.spaces = snapshot.store.spaces
       snapshot.missing_in_active_space = snapshot.store.missing_in_active_space
       snapshot.stats = this.store.computeStats()
-      snapshot.fts = { enabled: this.store.ftsEnabled }
+      // Report what the indexes can do RIGHT NOW, not what they could do when the store
+      // opened. `ftsTrigramEnabled` is a creation-time flag: if the table is later dropped or
+      // corrupted, recall silently degrades to substring matching and nothing tells the user.
+      const indexAlive = table => {
+        try {
+          return Boolean(this.store.db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name = ?").get(table))
+        } catch {
+          return false
+        }
+      }
+      snapshot.fts = {
+        enabled: this.store.ftsEnabled && indexAlive('memories_fts'),
+        trigram: this.store.ftsTrigramEnabled && indexAlive('memories_fts_tri'),
+      }
     }
     return snapshot
   }
@@ -505,6 +590,11 @@ export class MempalaceService {
       this.store.chunkSize = next.chunkSize
       this.store.chunkOverlap = next.chunkOverlap
       this.store.minChunkSize = next.minChunkSize
+      this.store.searchDefaultResults = next.searchDefaultResults
+      this.store.searchMaxResults = next.searchMaxResults
+      this.store.keywordsFallback = next.keywordsFallback
+      this.store.topicInferenceEnabled = next.topicInferenceEnabled && Boolean(next.topicModel)
+      this.store.topicInferenceTimeoutMs = next.topicInferenceTimeoutMs
     }
 
     const modelChanged = previous.embeddingModel !== next.embeddingModel
