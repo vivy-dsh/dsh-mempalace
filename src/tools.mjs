@@ -86,7 +86,11 @@ function optionalNumber(args, name, { min = -Infinity, max = Infinity } = {}) {
 }
 
 function formatMemory(item) {
-  const score = typeof item.similarity === 'number' && item.similarity > 0
+  const score = item.source_excerpt === true
+    ? ' (same-source excerpt)'
+    : item.weak_match === true
+    ? ` (weak match, ${(item.similarity * 100).toFixed(1)}% cosine similarity)`
+    : typeof item.similarity === 'number' && item.similarity > 0
     ? ` (${(item.similarity * 100).toFixed(1)}% match)`
     : ''
   return `[${item.project}/${item.topic}]${score} ${item.timestamp}\n${item.text}`
@@ -144,6 +148,7 @@ export function createTools(service) {
           if (action === 'search') {
             const query = requireString(args, 'query', { max: 2_000 })
             const search = await service.search(query, {
+              evidenceRanking: true,
               project: projectFor(args, exec) || null,
               topic: optionalString(args, 'topic') || null,
               n_results: optionalNumber(args, 'n_results', { min: 1, max: 20 }),
@@ -162,10 +167,25 @@ export function createTools(service) {
                 { action, mode: search.mode, count: 0 },
               )
             }
+            // Keep each source's best excerpt ahead of the supplements so all
+            // top-ranked sources are visible before the tool's text limit.
+            const supplements = search.results.flatMap(item => item.related_chunks ?? [])
+            const readback = supplements.filter(item => item.source_excerpt === true)
+            const additional = [...readback, ...supplements.filter(item => item.source_excerpt !== true)]
+            const weak = [...search.results, ...additional].some(item => item.weak_match === true)
             const text = [
               `Found ${search.results.length} memories for "${query}" (${search.mode} search):`,
+              ...(readback.length > 0
+                ? ['Use excerpts that match the exact entity, role, and time period in the question. Treat earlier assistant estimates as estimates. If the requested fact is missing, state that before sharing related facts.']
+                : []),
+              ...(weak
+                ? ['Weak matches are leads. Verify the text and date before using them. If evidence is insufficient, say so.']
+                : []),
               '',
               ...search.results.map(formatMemory),
+              ...(additional.length > 0
+                ? ['Additional excerpts from the same sources:', ...additional.map(formatMemory)]
+                : []),
             ].join('\n\n---\n\n')
             return result(truncate(text), { action, mode: search.mode, count: search.results.length, query })
           }

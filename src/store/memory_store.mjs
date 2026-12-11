@@ -38,6 +38,9 @@ import { clearsVectorFloor, vectorDistributionIsInformative, vectorFloorFor } fr
 const MAX_IMPORT_ERRORS = 20
 /** How many candidates `search` fetches per requested page, so chunk collapsing still fills it. */
 const CHUNK_FETCH_MULTIPLIER = 4
+const ARCHIVE_EXTERNAL_ID = "CASE WHEN json_valid(archive_meta) THEN json_extract(archive_meta, '$.provenance.externalId') END"
+const SOURCE_SCAN_LIMIT = 256
+const SOURCE_EXCERPT_LIMIT = 2
 
 const KNOWLEDGE_CHECKS = ['provenance', 'conflict', 'integrity', 'retrieval']
 
@@ -489,6 +492,8 @@ export class MemoryStore {
     }
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_memories_archive_id ON memories(archive_id);
+      CREATE INDEX IF NOT EXISTS idx_memories_archive_source
+        ON memories(subject_id, (${ARCHIVE_EXTERNAL_ID})) WHERE archive_meta IS NOT NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_archive_chunk ON memories(archive_id, chunk_index) WHERE archive_id IS NOT NULL;
     `)
   }
@@ -1037,6 +1042,52 @@ export class MemoryStore {
     }
   }
 
+  #searchSourceKeys(rows) {
+    if (rows.length === 0) return new Map()
+    const placeholders = rows.map(() => '?').join(',')
+    const sources = this.db.prepare(`
+      SELECT id, subject_id, ${ARCHIVE_EXTERNAL_ID} AS external_id
+      FROM memories WHERE id IN (${placeholders})
+    `).all(...rows.map(row => row.id))
+    const anchor = /^session:[A-Za-z0-9_-]{1,128}$/
+    return new Map(sources.flatMap(row => {
+      // ActMem stores long-lived conversation keys in session_id. Provenance
+      // identifies the original session independently of that routing key.
+      const session = row.external_id
+      return typeof session === 'string' && anchor.test(session)
+        ? [[row.id, JSON.stringify([row.subject_id, session])]]
+        : []
+    }))
+  }
+
+  #readSourceExcerpts(key, returned, query, { project, topic, excludeSensitive }) {
+    const [subject, anchor] = JSON.parse(key)
+    const filters = ['archive_meta IS NOT NULL', 'subject_id IS ?', `(${ARCHIVE_EXTERNAL_ID}) = ?`]
+    const params = [subject, anchor]
+    if (project) { filters.push('project = ?'); params.push(project) }
+    if (topic) { filters.push('topic = ?'); params.push(topic) }
+    if (excludeSensitive) filters.push('sensitive = 0')
+    const rows = this.db.prepare(`
+      SELECT id, archive_id, content AS text, project, topic, timestamp
+      FROM memories WHERE ${filters.join(' AND ')}
+      ORDER BY rowid DESC LIMIT ?
+    `).all(...params, SOURCE_SCAN_LIMIT)
+    const seen = new Set(returned.map(row => row.id))
+    return rows
+      .filter(row => !seen.has(row.id))
+      .map(row => {
+        // Archived excerpts can have a provenance header. Match the statement itself.
+        const header = /^\[[^\]\n]+ \| [^\]\n]+\]\s*/.exec(row.text)?.[0] ?? ''
+        const coverage = queryCoverage(query, row.text.slice(header.length)).coverage
+        const userStatement = header.includes(' | user | ')
+        return { row, coverage, rank: coverage + (userStatement ? 0.25 : 0) }
+      })
+      .filter(item => item.coverage >= 0.1)
+      .sort((a, b) => b.rank - a.rank)
+      .slice(0, SOURCE_EXCERPT_LIMIT)
+      .map(({ row }) => ({ ...row, source_excerpt: true }))
+  }
+
   async search(query, options = {}) {
     const text = String(query ?? '').trim()
     if (!text) throw new Error('Empty query')
@@ -1045,19 +1096,28 @@ export class MemoryStore {
     // must not come back through it either. Callers opt out explicitly (the panel's read-only
     // archive view does, because the user is looking at their own data).
     const excludeSensitive = options.excludeSensitive === true
+    const evidenceRanking = options.evidenceRanking === true
     const dropSensitive = rows => (excludeSensitive ? rows.filter(row => row.sensitive !== true) : rows)
-    // A long memory is stored as several rows sharing one `parent_id`. `recallRanked` collapses
-    // them into one hit; `search` used to return every chunk, so the panel showed one memory as
-    // three near-identical results. Collapse the same way here, keeping the best-ranked chunk
-    // (the rows arrive in relevance order) and preserving the caller's limit.
-    const collapseChunks = rows => {
+    // A long memory is stored as several rows sharing one `parent_id`. `search` used to
+    // return every chunk, so the panel showed one memory as three near-identical results.
+    // Collapse the same way here, keeping the best-ranked chunk (the rows arrive in
+    // relevance order) and preserving the caller's limit.
+    const collapseChunks = (rows, expandSources = false) => {
       const seen = new Set()
       const out = []
+      const sources = evidenceRanking ? this.#searchSourceKeys(rows) : new Map()
+      const sourceOf = row => sources.get(row.id) ?? `memory:${row.parent_id ?? row.id}`
+      const excerpts = evidenceRanking ? Map.groupBy(rows, sourceOf) : new Map()
       for (const row of rows) {
-        const key = row.parent_id ?? row.id
+        const key = sourceOf(row)
         if (seen.has(key)) continue
         seen.add(key)
-        out.push(row)
+        const related = excerpts.get(key) ?? []
+        const readback = expandSources && sources.has(row.id)
+          ? this.#readSourceExcerpts(key, related, text, { project, topic, excludeSensitive })
+          : []
+        const relatedChunks = [...readback, ...related.slice(1)]
+        out.push(relatedChunks.length > 0 ? { ...row, related_chunks: relatedChunks } : row)
         if (out.length >= limit) break
       }
       return out
@@ -1068,11 +1128,12 @@ export class MemoryStore {
     // Collapsing chunks removes rows, so fetch a wider candidate set than the page size —
     // otherwise a palace full of long memories would return fewer hits than asked for.
     const fetchLimit = Math.min(limit * CHUNK_FETCH_MULTIPLIER, this.searchMaxResults)
+    const evidence = evidenceRanking ? { query: text, excludeSensitive } : null
     let semantic = null
     try {
       const vector = await this.embed(text)
       if (vector instanceof Float32Array && vector.length === this.embeddingDim) {
-        semantic = this.#searchSemantic(vector, project, topic, fetchLimit)
+        semantic = this.#searchSemantic(vector, project, topic, evidence ? 20 : fetchLimit, evidence)
       }
     } catch (error) {
       this.lastEmbeddingError = error?.message ?? String(error)
@@ -1090,7 +1151,7 @@ export class MemoryStore {
         filters: { project, topic },
         mode: extra.length > 0 ? 'mixed' : 'semantic',
         vector_signal: this.lastVectorSignal,
-        results: collapseChunks(dropSensitive([...semantic, ...extra])),
+        results: collapseChunks(dropSensitive([...semantic, ...extra]), evidenceRanking),
       }
     }
 
@@ -1112,20 +1173,31 @@ export class MemoryStore {
       : `语义检索不可用，且${this.ftsEnabled ? '关键字回退已关闭' : '关键字索引未启用'}`)
   }
 
-  #searchSemantic(vector, project, topic, limit) {
+  #searchSemantic(vector, project, topic, limit, evidence) {
     const hasFilters = Boolean(project || topic)
-    const candidateLimit = hasFilters ? Math.max(limit * 10, 50) : limit
+    const candidateLimit = !evidence && hasFilters ? Math.max(limit * 10, 50) : limit
+    const conditions = []
+    const params = []
+    if (evidence) {
+      if (project) { conditions.push('project = ?'); params.push(project) }
+      if (topic) { conditions.push('topic = ?'); params.push(topic) }
+      if (evidence.excludeSensitive) conditions.push('sensitive = 0')
+    }
+    const eligible = conditions.length > 0
+      ? ` AND rowid IN (SELECT rowid FROM memories WHERE ${conditions.join(' AND ')})`
+      : ''
     const vecRows = this.db.prepare(`
       SELECT rowid, distance FROM "${this.vecTable}"
-      WHERE embedding MATCH ? ORDER BY distance LIMIT ?
-    `).all(vector, candidateLimit)
+      WHERE embedding MATCH ?${eligible} ORDER BY distance LIMIT ?
+    `).all(vector, ...params, candidateLimit)
     if (vecRows.length === 0) return []
 
     // The nearest neighbour is not automatically a match. Without this floor an
     // off-topic query still returns its closest memory and the panel prints it as a
     // 64% match, which reads as evidence when it is only the shape of the distribution.
     const band = this.#vectorBand(vector, candidateLimit)
-    const admitted = vecRows.filter(row => clearsVectorFloor(distanceToSimilarity(row.distance), band.floor))
+    const admitted = evidence ? vecRows
+      : vecRows.filter(row => clearsVectorFloor(distanceToSimilarity(row.distance), band.floor))
     if (admitted.length === 0) return []
 
     const distances = new Map(admitted.map(row => [row.rowid, row.distance]))
@@ -1135,21 +1207,33 @@ export class MemoryStore {
       FROM memories WHERE rowid IN (${placeholders}) AND embedded = 1
     `).all(...admitted.map(row => row.rowid))
 
+    const format = (row, similarity) => ({
+      id: row.id,
+      text: row.content,
+      project: row.project,
+      topic: row.topic,
+      source: row.source,
+      timestamp: row.timestamp,
+      importance: row.importance,
+      chunk_index: row.chunk_index,
+      parent_id: row.parent_id,
+      sensitive: Number(row.sensitive) === 1,
+      similarity: Math.round(similarity * 10000) / 10000,
+    })
+    if (evidence) {
+      const byId = new Map(rows.map(row => [row.rowid, row]))
+      return admitted.filter(hit => byId.has(hit.rowid)).map(hit => {
+        const row = byId.get(hit.rowid)
+        const similarity = distanceToSimilarity(hit.distance)
+        return {
+          rank: similarity + 0.05 * queryCoverage(evidence.query, row.content).coverage,
+          result: { ...format(row, similarity), weak_match: !clearsVectorFloor(similarity, band.floor) },
+        }
+      }).sort((a, b) => b.rank - a.rank).map(hit => hit.result)
+    }
     return rows
       .filter(row => (!project || row.project === project) && (!topic || row.topic === topic))
-      .map(row => ({
-        id: row.id,
-        text: row.content,
-        project: row.project,
-        topic: row.topic,
-        source: row.source,
-        timestamp: row.timestamp,
-        importance: row.importance,
-        chunk_index: row.chunk_index,
-        parent_id: row.parent_id,
-        sensitive: Number(row.sensitive) === 1,
-        similarity: Math.round(distanceToSimilarity(distances.get(row.rowid) ?? Infinity) * 10000) / 10000,
-      }))
+      .map(row => format(row, distanceToSimilarity(distances.get(row.rowid) ?? Infinity)))
       .sort((a, b) => b.similarity - a.similarity)
       .slice(0, limit)
   }
