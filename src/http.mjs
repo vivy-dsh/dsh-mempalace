@@ -260,7 +260,6 @@ export function registerMempalaceHttp(ctx, service) {
             embedding: snapshot.embedding,
             space: snapshot.space ?? null,
             spaces: snapshot.spaces ?? [],
-            recall: snapshot.recall,
             diagnostics: snapshot.diagnostics,
             retirement: snapshot.retirement,
             paths: snapshot.paths,

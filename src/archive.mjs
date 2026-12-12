@@ -15,13 +15,10 @@ import {
   archiveDigest,
   canonicalJson,
 } from '../../_shared/archive-contract.mjs'
-import { normalizeProjectLabel } from './store/chunk.mjs'
+import { normalizeProjectLabel, normalizeTopicLabel } from './store/chunk.mjs'
 
 /** Kept below the 512 KB component-IPC body cap so a batch is never rejected by the transport first. */
 export const ARCHIVE_LIMITS = Object.freeze({ maxItems: 200, maxBytes: 384 * 1024, maxContentChars: 40_000, maxIds: 200 })
-
-/** ActMem sections are the only project labels an archive may claim; anything else lands in 'other'. */
-const PROJECTS = new Set(['qq', 'bili', 'owner', 'pet', 'other'])
 
 function fail(code, message, hint) {
   return Object.assign(new Error(message), { code, hint })
@@ -104,8 +101,12 @@ function archiveMetaOf(item) {
   const meta = item.meta
   return {
     ...meta,
-    project: normalizeProjectLabel(PROJECTS.has(meta.project) ? meta.project : 'other'),
-    topic: typeof meta.topic === 'string' ? meta.topic : '',
+    // `project` is the room: ActMem writes the room name on every card, so the archive keeps the
+    // same first axis the card uses. It used to be a five-value whitelist (qq/bili/owner/pet/other),
+    // which flattened every real room into `other` and left the palace graph meaningless.
+    project: normalizeProjectLabel(meta.project),
+    // `topic` is the material kind the model chose for that turn (报错 / 决定 / 证据 …).
+    topic: typeof meta.topic === 'string' && meta.topic.trim().length > 0 ? normalizeTopicLabel(meta.topic) : 'general',
     session_id: typeof meta.session_id === 'string' ? meta.session_id : '',
     importance: Number.isFinite(meta.importance) ? Math.min(1, Math.max(0, meta.importance)) : 0.5,
   }

@@ -54,21 +54,29 @@ export function normalizeProjectLabel(value) {
   return label.slice(0, 80)
 }
 
+/**
+ * Normalise a topic label.
+ *
+ * Topics are the second axis of the palace graph (rooms are the first): a card says which
+ * room it belongs to (`project`) and what kind of material it is (`topic` — 报错 / 决定 /
+ * 证据 …). The model picks the words, so this keeps CJK and only removes punctuation and
+ * structure noise. A label that carries no meaning falls back to `general`.
+ */
 export function normalizeTopicLabel(label) {
   const cleaned = String(label ?? '')
     .trim()
     .replace(/^```[a-z]*\s*/i, '')
     .replace(/\s*```$/g, '')
     .replace(/^topic\s*:\s*/i, '')
-    .toLowerCase()
     .replace(/["'`]/g, '')
     .replace(/_/g, '-')
-    .replace(/[^a-z0-9\s-]/g, '')
     .replace(/\s+/g, '-')
+    .replace(/[^\p{L}\p{N}-]/gu, '')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
-    .slice(0, 40)
-  if (!cleaned || cleaned.length < 2) return 'general'
+    .toLowerCase()
+    .slice(0, 24)
+  if (!cleaned || Array.from(cleaned).length < 2) return 'general'
   if (['none', 'n-a', 'na', 'unknown', 'misc', 'other'].includes(cleaned)) return 'general'
   return cleaned
 }

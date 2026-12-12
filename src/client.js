@@ -327,7 +327,7 @@ window.__ModuleLoader__.load({
           h(Card, { title: '记忆总量' }, h('div', { className: 'mz-metric' }, stats?.total ?? '—', h('span', { className: 'mz-metric-label' }, '条（含分块）'))),
           h(Card, { title: '存储占用' }, h('div', { className: 'mz-metric' }, stats ? `${stats.storageSizeKb}` : '—', h('span', { className: 'mz-metric-label' }, 'KB（数据库 + WAL）'))),
           h(Card, { title: '会话' }, h('div', { className: 'mz-metric' }, stats?.sessions ?? '—', h('span', { className: 'mz-metric-label' }, '个已记录会话'))),
-          h(Card, { title: '项目' }, h('div', { className: 'mz-metric' }, stats ? Object.keys(stats.projects).length : '—', h('span', { className: 'mz-metric-label' }, '个记忆房间'))),
+          h(Card, { title: '房间' }, h('div', { className: 'mz-metric' }, stats ? Object.keys(stats.projects).length : '—', h('span', { className: 'mz-metric-label' }, '个记忆房间'))),
           h(Card, { title: '向量后端' },
             h('div', { className: 'mz-row' }, h(Badge, { kind: backendKind(snapshot?.models?.embedding) }, snapshot?.models?.embedding || 'idle')),
             h('div', { className: 'mz-hint' }, snapshot?.models?.embedding === 'idle' ? '模型按需加载，首次检索时启动' : snapshot?.models?.embedding === 'error' ? (snapshot?.models?.error || '向量模型不可用，检索退到关键字') : '向量模型已就绪'),
@@ -346,7 +346,7 @@ window.__ModuleLoader__.load({
           h(Bars, { title: '项目分布', counts: stats?.projects }),
           h(Bars, { title: '话题分布', counts: stats?.topics }),
           h(Bars, { title: '来源分布', counts: stats?.sources })),
-        h(Card, { title: '近期记忆预览（只读）', actions: button('刷新预览', loadRecent) },
+        h(Card, { title: '宫殿目录（只读）', actions: button('刷新目录', loadRecent) },
           h(Failure, { error }),
           recent?.text ? h('pre', { className: 'mz-pre' }, recent.text) : h('p', { className: 'mz-hint' }, '当前没有可预览的记忆。'),
           recent?.tokens ? h('p', { className: 'mz-hint' }, `估算 ${recent.tokens} tokens · 项目：${recent.project || '全部'}`) : null,
@@ -973,20 +973,12 @@ window.__ModuleLoader__.load({
             h(Field, { label: '预览 token 上限' }, h('input', { type: 'number', min: 64, max: 8000, value: config.wakeUpMaxTokens, onChange: event => setConfig({ ...config, wakeUpMaxTokens: Number(event.target.value) }) })),
             h(Field, { label: '默认项目（留空用会话）' }, h('input', { value: config.defaultProject || '', onChange: event => setConfig({ ...config, defaultProject: event.target.value.trim() || null }) })),
             h(Field, { label: '去重阈值' }, h('input', { type: 'number', min: 0, max: 1, step: 0.05, value: config.dedupeThreshold, onChange: event => setConfig({ ...config, dedupeThreshold: Number(event.target.value) }) }))),
-          h('h3', null, '自动召回'),
-          // The two toggles get their own row. Sharing a row with number fields pushed
-          // the field labels above the toggles and left a wall of unlabelled controls.
+          h('h3', null, '检索'),
           h('div', { className: 'mz-row' },
-            h('label', { className: 'mz-check' }, toggle('recallInjectionEnabled'), '自动想起相关旧事'),
-            h('label', { className: 'mz-check' }, toggle('recallExcludeSensitive'), '自动召回跳过敏感记忆')),
-          h('div', { className: 'mz-row' },
-            h(Field, { label: '召回条数上限' }, h('input', { type: 'number', min: 1, max: 8, value: config.recallTopK, onChange: event => setConfig({ ...config, recallTopK: Number(event.target.value) }) })),
-            h(Field, { label: '召回阈值（0–1）' }, h('input', { type: 'number', min: 0, max: 1, step: 0.05, value: config.recallMinScore, onChange: event => setConfig({ ...config, recallMinScore: Number(event.target.value) }) })),
-            h(Field, { label: '召回文本上限（字符）' }, h('input', { type: 'number', min: 200, max: 4000, value: config.recallMaxChars, onChange: event => setConfig({ ...config, recallMaxChars: Number(event.target.value) }) })),
-            h(Field, { label: '召回超时（毫秒）' }, h('input', { type: 'number', min: 100, max: 5000, step: 100, value: config.recallTimeoutMs, onChange: event => setConfig({ ...config, recallTimeoutMs: Number(event.target.value) }) })),
-            h(Field, { label: '命中最少重合（0–1）' }, h('input', { type: 'number', min: 0, max: 1, step: 0.05, value: config.recallMinCoverage, onChange: event => setConfig({ ...config, recallMinCoverage: Number(event.target.value) }) }))),
-          h('p', { className: 'mz-hint' }, '召回只是把可能相关的旧事放进上下文，并标注“不是当前事实”；阈值过高会几乎不召回，过低会塞无关内容。'),
-          h('p', { className: 'mz-hint' }, '「命中最少重合」要求这条旧事至少包含问题里的这么多比例，用来挡掉只共享一两个字的巧合命中；默认 0.35。'),
+            h('label', { className: 'mz-check' }, toggle('indexInjectionEnabled'), '上下文注入房间目录'),
+            h(Field, { label: '目录 token 上限' }, h('input', { type: 'number', min: 64, max: 2000, value: config.indexMaxTokens, onChange: event => setConfig({ ...config, indexMaxTokens: Number(event.target.value) }) }))),
+          h('p', { className: 'mz-hint' }, '不再自动召回：上下文里只有一份房间目录（房间 · 条数 · 最新 · 在做）。看细节用 memory_search 按房间+时间翻，'
+            + '或按记忆卡上的 #编号用 memory_browse action:"entry" 直接取回全文。'),
           h('h3', null, '分块'),
           h('div', { className: 'mz-row' },
             h(Field, { label: '每块字符数' }, h('input', { type: 'number', min: 100, max: 10000, value: config.chunkSize, onChange: event => setConfig({ ...config, chunkSize: Number(event.target.value) }) })),
@@ -1072,9 +1064,9 @@ window.__ModuleLoader__.load({
             h(Badge, { kind: backendKind(snapshot?.models?.embedding) }, `向量 ${snapshot?.models?.embedding || 'idle'}`),
             h(Badge, { kind: backendKind(snapshot?.models?.topic) }, `话题模型 ${snapshot?.models?.topic || 'idle'}`),
             h(Badge, { kind: snapshot?.embedding?.source === 'cloud' ? 'ok' : '' }, `来源 ${snapshot?.embedding?.source === 'cloud' ? '云端' : '本地'}`),
-            snapshot?.recall?.enabled
-              ? h(Badge, { kind: 'ok' }, `召回 注入 ${snapshot.recall.injected || 0} 次 / 兜底 ${snapshot.recall.timeouts || 0} 次`)
-              : h(Badge, { kind: 'warn' }, '召回已关闭')),
+            snapshot?.config?.indexInjectionEnabled === false
+              ? h(Badge, { kind: 'warn' }, '房间目录未注入')
+              : h(Badge, { kind: 'ok' }, `房间目录 ${snapshot?.config?.indexMaxTokens || 0} token`)),
           // `models` carries `error` (a message string) — never `errorCode` / `hint`. Reading the
           // latter two made this block dead code, so a broken embedder showed no alert at all.
           // The typed code lives under `store.embedding_error_code`; show whichever exists.

@@ -21,16 +21,7 @@ import {
   spaceIdFor,
   vecTableFor,
 } from './spaces.mjs'
-import {
-  KEYWORD_GATE_WEIGHTS,
-  KEYWORD_WEIGHTS,
-  RECALL_GATE_WEIGHTS,
-  RECALL_WEIGHTS,
-  bigrams,
-  queryCoverage,
-  recencyScore,
-  scoreCandidate,
-} from '../recall/score.mjs'
+import { queryCoverage } from '../recall/score.mjs'
 import { ftsOrExpression, planIsEmpty, planQueryTerms } from '../recall/terms.mjs'
 import { isSensitiveText } from '../recall/sensitive.mjs'
 import { clearsVectorFloor, vectorDistributionIsInformative, vectorFloorFor } from '../recall/vector_floor.mjs'
@@ -1411,20 +1402,23 @@ export class MemoryStore {
   recall(options = {}) {
     const project = options.project || null
     const topic = options.topic || null
+    const since = typeof options.since === 'string' && options.since.length > 0 ? options.since : ''
     const limit = clamp(options.n_results, 1, 50, 10)
     const excludeSensitive = options.excludeSensitive !== false
     const conditions = []
     const params = []
     if (project) { conditions.push('project = ?'); params.push(project) }
     if (topic) { conditions.push('topic = ?'); params.push(topic) }
+    // ISO timestamps compare lexicographically, so a date-time prefix is all a `since` needs.
+    if (since) { conditions.push('timestamp >= ?'); params.push(since) }
     if (excludeSensitive) conditions.push('sensitive = 0')
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
-    // Collapse chunks like every other model-facing listing: `recallRanked` and `search` return
-    // one entry per memory, but this method returned every chunk, so one long memory appeared as
-    // four near-identical results to the model. Fetch a wider window so collapsing still fills
+    // Collapse chunks like every other model-facing listing: `search` returns one entry per
+    // memory, but this method returned every chunk, so one long memory appeared as four
+    // near-identical results to the model. Fetch a wider window so collapsing still fills
     // the requested page.
     const rows = this.db.prepare(`
-      SELECT id, content, project, topic, source, timestamp, sensitive, parent_id, chunk_index
+      SELECT id, archive_id, content, project, topic, source, timestamp, sensitive, parent_id, chunk_index
       FROM memories ${where} ORDER BY timestamp DESC LIMIT ?
     `).all(...params, limit * CHUNK_FETCH_MULTIPLIER)
     const seen = new Set()
@@ -1437,10 +1431,11 @@ export class MemoryStore {
       if (collapsed.length >= limit) break
     }
     return {
-      filters: { project, topic },
+      filters: { project, topic, since },
       count: collapsed.length,
       results: collapsed.map(row => ({
         id: row.id,
+        archive_id: row.archive_id ?? null,
         text: row.content,
         project: row.project,
         topic: row.topic,
@@ -1452,163 +1447,6 @@ export class MemoryStore {
         similarity: 0,
       })),
     }
-  }
-
-  /**
-   * Ranked recall for prompt injection: semantic and keyword candidates scored on the
-   * four fixed signals. Sensitive rows never enter the result, and without a query
-   * vector the three remaining signals are renormalized instead of scoring cosine 0.
-   *
-   * Recall spans every project by default. Injection is meant to surface an old note
-   * from another wing of the palace, so scoping it to the session's project would hide
-   * exactly the memories worth recalling; `project` is offered for callers that do want
-   * a scoped read, and is deliberately opt-in.
-   *
-   * @param query - the human message that recall answers.
-   * @param options.topK / minScore / excludeSensitive / allowVector / minCoverage /
-   *   project / topic (both optional filters).
-   * @returns `{query, mode, space_id, count, results}` with `score` and `signals` per row.
-   */
-  async recallRanked(query, options = {}) {
-    const text = String(query ?? '').trim()
-    if (!text) return { query: '', mode: 'none', space_id: this.spaceId, count: 0, results: [] }
-    const projectFilter = options.project ? String(options.project) : ''
-    const topicFilter = options.topic ? String(options.topic) : ''
-    const topK = clamp(options.topK, 1, 20, 4)
-    const minScore = clamp(options.minScore, 0, 1, 0.4)
-    const minCoverage = clamp(options.minCoverage, 0, 1, 0)
-    const excludeSensitive = options.excludeSensitive !== false
-    const candidateLimit = Math.max(topK * 16, 48)
-    // Absolute evidence floor: a hit must share three bigrams, or the whole query when
-    // the query is shorter than that. Coverage alone cannot carry this: `继续` has one
-    // bigram, so any memory containing it scores 1.0 coverage and would be recalled as
-    // if the user had asked about its subject. Three is where relevance starts on this
-    // corpus — measured on 18 on-topic and 17 conversational queries, it keeps 17 of 18
-    // real questions and admits none of the small talk.
-    const queryBigrams = bigrams(text).size
-    const sharedFloor = Math.min(3, queryBigrams)
-    // A one-character query produces at most one bigram, and a bigram that appears nowhere in
-    // the text (`卡` vs `记忆卡要…`) therefore scores coverage 0 even though the character is
-    // literally present. For such queries the bigram metric cannot carry lexical support, so
-    // fall back to substring presence: the memory contains the character or it does not.
-    const substringOnly = text.length === 1 && queryBigrams <= 1
-    let vector = null
-    if (options.allowVector !== false) {
-      try {
-        const embedded = await this.embed(text)
-        if (embedded instanceof Float32Array && embedded.length === this.embeddingDim) {
-          vector = embedded
-        } else {
-          this.lastEmbeddingErrorCode = 'MEMPALACE_SPACE_MISMATCH'
-        }
-      } catch (error) {
-        this.lastEmbeddingError = error?.message ?? String(error)
-        this.lastEmbeddingErrorCode = error?.code ?? 'MEMPALACE_EMBEDDING_FAILED'
-      }
-    }
-    const candidates = new Map()
-    const band = vector ? this.#vectorBand(vector, candidateLimit) : { floor: 0, informative: false }
-    if (vector) {
-      const vecRows = this.db.prepare(`
-        SELECT rowid, distance FROM "${this.vecTable}"
-        WHERE embedding MATCH ? ORDER BY distance LIMIT ?
-      `).all(vector, candidateLimit)
-      for (const row of vecRows) {
-        const similarity = distanceToSimilarity(row.distance)
-        // Vector-only hits must clear the distribution's own noise floor. An absolute
-        // cutoff cannot do this: the bundled English model scores unrelated Chinese text
-        // around 0.5 while a multilingual model or a code corpus would sit elsewhere.
-        if (clearsVectorFloor(similarity, band.floor)) candidates.set(row.rowid, similarity)
-      }
-    }
-    for (const rowid of this.#keywordCandidateIds(text, candidateLimit)) {
-      if (!candidates.has(rowid)) candidates.set(rowid, 0)
-    }
-    const mode = vector ? 'hybrid' : 'keyword'
-    if (candidates.size === 0) {
-      return { query: text, mode, space_id: this.spaceId, count: 0, results: [] }
-    }
-    const placeholders = [...candidates.keys()].map(() => '?').join(',')
-    const rows = this.db.prepare(`
-      SELECT rowid, id, content, project, topic, source, timestamp, importance, sensitive,
-             chunk_index, parent_id, archive_id
-      FROM memories WHERE rowid IN (${placeholders})
-        ${projectFilter ? 'AND project = ?' : ''}
-        ${topicFilter ? 'AND topic = ?' : ''}
-    `).all(...candidates.keys(), ...(projectFilter ? [projectFilter] : []), ...(topicFilter ? [topicFilter] : []))
-    const nowMs = Date.now()
-    const results = rows
-      .filter(row => !(excludeSensitive && Number(row.sensitive) === 1))
-      .map(row => {
-        const measured = queryCoverage(text, row.content)
-        // One-character queries: bigrams cannot express "contains this character", so treat a
-        // substring hit as the evidence floor instead of forcing coverage to 1.0 — forcing it
-        // would make every hit indistinguishable and let the noise rank alongside real ones.
-        const contains = substringOnly && row.content.includes(text)
-        const coverage = contains ? Math.max(measured.coverage, minCoverage) : measured.coverage
-        const shared = contains ? Math.max(1, measured.shared) : measured.shared
-        const cosine = candidates.get(row.rowid) ?? 0
-        const signals = {
-          cosine,
-          // Coverage, not Jaccard: a long memory quoting the whole query must be able
-          // to win, and Jaccard's union denominator made that impossible.
-          lexical: coverage,
-          importance: Number(row.importance ?? 0.5),
-          recency: recencyScore(row.timestamp, nowMs),
-        }
-        // Renormalize per row, not per query: a keyword-only candidate (no vector in the
-        // active space) otherwise peaks at 0.35 under the vector weights and can never
-        // clear the 0.4 default threshold, so in hybrid mode a memory that quotes the
-        // query verbatim but was never embedded is silently unreachable.
-        const weights = cosine > 0 ? RECALL_WEIGHTS : KEYWORD_WEIGHTS
-        const gateWeights = cosine > 0 ? RECALL_GATE_WEIGHTS : KEYWORD_GATE_WEIGHTS
-        return {
-          id: row.id,
-          text: row.content,
-          project: row.project,
-          topic: row.topic,
-          source: row.source,
-          timestamp: row.timestamp,
-          score: scoreCandidate(signals, weights),
-          // The threshold applies to the recency-free score: age must order results, not
-          // decide whether an old-but-on-topic memory is allowed to come back at all.
-          gate: scoreCandidate(signals, gateWeights),
-          signals,
-          shared_bigrams: shared,
-          // A long memory is split into several rows; these two fields are how the
-          // caller knows that several hits are one memory rather than several.
-          chunk_index: Number(row.chunk_index ?? 0),
-          parent_id: row.parent_id ?? null,
-        }
-      })
-      // A hit must both rank high and be substantive. The composite alone lets a short
-      // memory win on recency and importance while sharing one stray bigram, which is
-      // how an off-topic question used to recall three unrelated notes.
-      //
-      // Every hit needs lexical support, including one that arrived from the vector
-      // index. That is deliberate and it reverses the usual "vector may stand alone"
-      // rule, because the bundled model cannot carry it here: measured on 6 on-topic
-      // and 6 off-topic Chinese queries, the top-minus-median margin was 0.180–0.375
-      // on-topic and 0.206–0.340 off-topic — overlapping ranges, no separator. With no
-      // separating statistic, a cosine-only hit is not evidence. Cosine still earns its
-      // place as a ranker among hits that do have lexical support. Revisit this the day
-      // the embedding model is multilingual; it is a measurement, not a principle.
-      .filter(item => item.shared_bigrams >= sharedFloor)
-      .filter(item => item.signals.lexical >= minCoverage)
-      .filter(item => item.gate >= minScore)
-      .sort((a, b) => b.score - a.score)
-    // One memory must not fill the whole result list. A 1,550-character memory is three
-    // rows, and as three independent hits it used every recall slot — the model was told
-    // one thing and told it three times, while two other memories were dropped. Siblings
-    // collapse into their best-scoring row; a memory that is only represented by an
-    // excerpt says so via its chunk fields instead of pretending to be the whole thing.
-    const byMemory = new Map()
-    for (const item of results) {
-      const key = item.parent_id ?? item.id
-      if (!byMemory.has(key)) byMemory.set(key, item)
-    }
-    const collapsed = [...byMemory.values()].slice(0, topK)
-    return { query: text, mode, space_id: this.spaceId, min_score: minScore, count: collapsed.length, results: collapsed }
   }
 
   /**
@@ -1703,10 +1541,9 @@ export class MemoryStore {
     const key = `${project ?? '*'}:${maxTokens}`
     const cached = this.l1Cache.get(key)
     if (cached) return cached
-
     // The body is already fitted to `maxChars`; a blunt slice here would cut off the
-    // "N more not shown" footer, which is the one line that keeps a bounded preview
-    // from being read as the whole palace.
+    // "N more rooms" footer, which is the one line that keeps a bounded directory from
+    // being read as the whole palace.
     const text = this.#generateL1(project, maxChars)
     const result = { text, token_estimate: estimateTokens(text) }
     this.l1Cache.set(key, result)
@@ -1714,75 +1551,88 @@ export class MemoryStore {
   }
 
   /**
-   * The preview body, fitted to a character budget.
+   * 房间目录（L1）：一行一间房 —— 条数、最近活动、正在做的事。
    *
-   * The budget is the constraint, not a row count: a previous version capped at 15 rows
-   * and 5 per project, so `wakeUpMaxTokens` could never take effect — 60 memories showed
-   * 15 at any budget from 200 to 4000 tokens. Rows are read newest-and-most-important
-   * first and appended until the budget is spent, so the setting now means what it says.
+   * 为什么不是「最近 N 条记忆」：那是一份流水，读的人看不出宫殿里有什么。目录回答的是
+   * 「这座宫殿有哪些房间、每间现在摆着什么」，所以按房间聚合、按最近活动排序。
    *
-   * @param project - restrict to one project, or `null` for the whole palace.
-   * @param maxChars - character budget for the body (the caller adds the header).
+   * 房间就是 `project`（ActMem 每张卡都写房间名），`topic` 是模型给的材料类型；
+   * 两者合起来才是「宫殿图」的两个轴。
+   *
+   * @param project - 只看一个房间，或 `null` 看全部。
+   * @param maxChars - 正文的字符预算（调用方自己加抬头）。
+   * @returns 目录正文；没有归档时返回 ''。
    */
   #generateL1(project, maxChars) {
-    if (this.countAll() === 0) return '\n## Recent context\nNo memories stored yet.'
-    // Sensitive rows stay out of the preview for the same reason they stay out of recall:
-    // this text is rendered on screen (and in a tool result) without the user asking for it.
-    // A stored key must not appear just because it happens to rank high.
-    const conditions = ['sensitive = 0']
-    const params = []
-    if (project) { conditions.push('project = ?'); params.push(project) }
-    // Read a generous window; the budget decides how much of it survives.
-    const rows = this.db.prepare(`
-      SELECT content, project, topic FROM memories WHERE ${conditions.join(' AND ')}
-      ORDER BY importance DESC, timestamp DESC LIMIT 400
-    `).all(...params)
-    if (rows.length === 0) return '\n## Recent context\nNo memories stored yet.'
-
-    const grouped = new Map()
-    for (const row of rows) {
-      const name = row.project || 'general'
-      if (!grouped.has(name)) grouped.set(name, [])
-      grouped.get(name).push(row)
-    }
-
-    const lines = ['\n## Recent context']
+    if (this.countAll() === 0) return ''
+    const scopeSql = project ? ' AND project = ?' : ''
+    const scopeParams = project ? [project] : []
+    const rooms = this.db.prepare(`
+      SELECT project AS room,
+             COUNT(DISTINCT COALESCE(parent_id, id)) AS cnt,
+             MAX(timestamp) AS latest
+      FROM memories
+      WHERE sensitive = 0${scopeSql}
+      GROUP BY project
+      ORDER BY latest DESC
+    `).all(...scopeParams)
+    if (rooms.length === 0) return ''
+    const lines = []
     let used = 0
-    let shownTotal = 0
-    // Split the budget across projects instead of guessing a row count per project. A
-    // fixed `maxChars / 160` estimate starved small budgets: with two projects and 200
-    // tokens it stopped at 526 of 800 characters while budget remained.
-    const projectCount = grouped.size || 1
-    const perProjectShare = Math.max(1, Math.floor(maxChars / projectCount))
-
-    for (const [name, entries] of [...grouped.entries()].sort(([left], [right]) => left.localeCompare(right))) {
-      const header = `\n[${name}]`
-      // Only open a section when at least one line can follow it.
-      if (used + header.length + 24 > maxChars) break
-      let projectUsed = 0
-      const section = []
-      for (const row of entries) {
-        const snippetRaw = String(row.content).trim().replace(/\n/g, ' ')
-        const snippet = snippetRaw.length > 200 ? `${snippetRaw.slice(0, 197)}...` : snippetRaw
-        const topic = row.topic && row.topic !== 'general' ? `[${row.topic}] ` : ''
-        const line = `  - ${topic}${snippet}`
-        // Stop this project at its share so one project cannot crowd out the others, and
-        // stop everything once the overall budget is gone.
-        if (projectUsed >= perProjectShare || used + header.length + line.length + 1 > maxChars) break
-        section.push(line)
-        projectUsed += line.length + 1
-        used += line.length + 1
-      }
-      if (section.length === 0) break
-      lines.push(header, ...section)
-      shownTotal += section.length
+    let shown = 0
+    for (const row of rooms) {
+      if (shown >= ROOM_DIRECTORY_LIMIT) break
+      const room = String(row.room || 'general')
+      // One headline lookup per room that fits the budget — not for every room in the palace.
+      const newest = this.db.prepare(`
+        SELECT content FROM memories
+        WHERE sensitive = 0 AND project = ?
+        ORDER BY timestamp DESC, chunk_index ASC
+        LIMIT 1
+      `).get(room)
+      const doing = headlineOf(newest?.content)
+      const header = `[${room}] ${row.cnt} 条 · 最新 ${monthDay(row.latest)}`
+      const line = doing.length > 0 ? `${header} · 在做：${doing}` : header
+      if (used + line.length + 1 > maxChars) break
+      lines.push(line)
+      used += line.length + 1
+      shown += 1
     }
-
-    // Say what did not fit. Without this the preview reads as the whole palace, which is
-    // exactly the mistake a bounded summary invites.
-    const omitted = rows.length - shownTotal
-    if (omitted > 0) lines.push(`  ... 另有 ${omitted} 条未显示（用 memory_search 或调大「预览 token 上限」）`)
+    if (lines.length === 0) return ''
+    const hidden = rooms.length - shown
+    if (hidden > 0) lines.push(`…（另有 ${hidden} 个房间）`)
     return lines.join('\n')
+  }
+
+  /**
+   * 按条目编号取回正文（卡上的 `#e4k2p`）。
+   *
+   * 这是「指针」入口：按 archive_id 前缀定位，不经过任何相似度计算，所以不会搜错。
+   * 同一个编号可能有多个修订（`_r1`、`_r2`）：取时间最新的那一个，按 chunk_index 拼回。
+   *
+   * @param entryId - 4–12 位小写编号（允许带 `#`）。
+   * @returns `{ entry_id, archive_id, project, topic, timestamp, content }` 或 null。
+   */
+  entryById(entryId) {
+    const id = String(entryId ?? '').trim().toLowerCase().replace(/^#/, '')
+    if (!/^[a-z0-9]{4,12}$/.test(id)) return null
+    const rows = this.db.prepare(`
+      SELECT archive_id, project, topic, timestamp, content, chunk_index
+      FROM memories
+      WHERE archive_id LIKE ? ESCAPE '\\'
+      ORDER BY timestamp DESC, chunk_index ASC
+    `).all(`arch\\_card\\_${id}\\_r%`)
+    if (rows.length === 0) return null
+    const archiveId = rows[0].archive_id
+    const chunks = rows.filter(row => row.archive_id === archiveId)
+    return {
+      entry_id: id,
+      archive_id: archiveId,
+      project: rows[0].project,
+      topic: rows[0].topic,
+      timestamp: rows[0].timestamp,
+      content: joinChunks(chunks.map(row => String(row.content ?? ''))),
+    }
   }
 
   status() {
@@ -2848,4 +2698,48 @@ export class MemoryStore {
     this.opened = false
     this.l1Cache.clear()
   }
+}
+
+/** 房间目录最多列几间；再多就只剩下一堆一行一间的噪音。 */
+const ROOM_DIRECTORY_LIMIT = 8
+
+/** `MM-DD`；解析不出就返回「未知」。 */
+function monthDay(value) {
+  const time = Date.parse(String(value ?? ''))
+  if (!Number.isFinite(time)) return '未知'
+  const date = new Date(time)
+  return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+/**
+ * 目录里「在做」那一行：新条目取 `我做：` 那一行，旧记录取首行。
+ * @param content - 一条记忆的正文。
+ * @returns 不超过 42 字的现况描述，或 ''。
+ */
+function headlineOf(content) {
+  const rows = String(content ?? '').split('\n').map(row => row.trim()).filter(Boolean)
+  const doing = rows.find(row => row.startsWith('我做：') || row.startsWith('我做:'))
+  const source = doing ?? rows[0] ?? ''
+  const body = source.replace(/^我做[：:]\s*/, '')
+  return body.length > 42 ? `${body.slice(0, 42)}…` : body
+}
+
+/**
+ * 把切块拼回正文：相邻块之间有重叠，先削掉重叠再拼。
+ * @param parts - 按 `chunk_index` 升序的正文块。
+ */
+function joinChunks(parts) {
+  let out = ''
+  for (const raw of parts) {
+    const part = String(raw ?? '')
+    if (part.length === 0) continue
+    if (out.length === 0) { out = part; continue }
+    let shared = 0
+    const max = Math.min(120, out.length, part.length)
+    for (let size = max; size >= 8; size -= 1) {
+      if (out.endsWith(part.slice(0, size))) { shared = size; break }
+    }
+    out += shared > 0 ? part.slice(shared) : `\n${part}`
+  }
+  return out
 }

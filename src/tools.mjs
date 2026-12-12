@@ -93,7 +93,18 @@ function formatMemory(item) {
     : typeof item.similarity === 'number' && item.similarity > 0
     ? ` (${(item.similarity * 100).toFixed(1)}% match)`
     : ''
-  return `[${item.project}/${item.topic}]${score} ${item.timestamp}\n${item.text}`
+  const id = entryIdOf(item)
+  return `[${item.project}/${item.topic}]${score}${id ? ` #${id}` : ''} ${item.timestamp}\n${item.text}`
+}
+
+/**
+ * 卡条目编号：从归档标识里取回（`arch_card_<id>_r<rev>`）。
+ * @param item - 一条记忆结果。
+ * @returns 6 位编号，或 ''（不是卡条目）。
+ */
+function entryIdOf(item) {
+  const match = /^arch_card_([a-z0-9]{4,12})_r\d+$/.exec(String(item?.archive_id ?? ''))
+  return match ? match[1] : ''
 }
 
 function formatFacts(facts) {
@@ -131,14 +142,17 @@ export function createTools(service) {
       name: 'memory_search',
       description:
         'Find memories. action:"search" runs semantic/keyword search over stored memories (use it for past decisions, '
-        + 'previous conversations and "what did we decide about X"); action:"recall" browses recent memories by '
-        + 'project/topic metadata instead (use it for "what have we been working on in project X"). '
-        + 'Every search result carries a similarity score; mode=keyword means the embedding backend was unavailable.',
+        + 'previous conversations and "what did we decide about X"); action:"recall" browses recent entries in one room '
+        + '(`project`) by time — the deterministic way to answer "what have we been doing in room X". '
+        + 'A memory card prints `#e4k2p`: that id is addressed exactly with memory_browse action:"entry" id:"e4k2p", '
+        + 'no search involved. Every search result carries a similarity score; mode=keyword means the embedding backend '
+        + 'was unavailable.',
       parameters: parameters({
-        action: { type: 'string', enum: ['search', 'recall'], description: 'search = by meaning; recall = browse recent by project/topic.' },
+        action: { type: 'string', enum: ['search', 'recall'], description: 'search = by meaning; recall = recent entries in a room, by time.' },
         query: { type: 'string', description: 'search only: what to look for, in natural language (required for search).' },
-        project: { type: 'string', description: 'Optional project filter (recall defaults to the session project).' },
-        topic: { type: 'string', description: 'Optional topic filter.' },
+        project: { type: 'string', description: 'Room filter (recall defaults to the session project).' },
+        topic: { type: 'string', description: 'Optional material-type filter (报错 / 决定 / 证据 …).' },
+        since: { type: 'string', description: 'recall only: ISO date or date-time; only entries at or after it.' },
         n_results: { type: 'integer', minimum: 1, maximum: 50, description: 'Results to return (search default 5 max 20; recall default 10 max 50).' },
       }, ['action']),
       output: { schema: outputSchema, render },
@@ -162,8 +176,8 @@ export function createTools(service) {
                 : ''
               return result(
                 `No memories found for: "${query}"${hint}\n`
-                + '可以试试：放宽关键词（少几个修饰词）；用 action:"recall" 按项目/话题看最近记忆；'
-                + '或用 memory_browse action:"taxonomy" 先看看归档里有什么项目与话题。',
+                + '可以试试：放宽关键词（少几个修饰词）；用 action:"recall" 按房间+时间看最近条目；'
+                + '或者卡上有 #编号 时用 memory_browse action:"entry" id:"编号"。',
                 { action, mode: search.mode, count: 0 },
               )
             }
@@ -191,23 +205,27 @@ export function createTools(service) {
           }
           const project = projectFor(args, exec, { defaultToSession: true }) || null
           const topic = optionalString(args, 'topic') || null
+          const since = optionalString(args, 'since', { max: 40 }) || ''
+          if (since.length > 0 && !Number.isFinite(Date.parse(since))) {
+            invalid('"since" must be an ISO date or date-time, e.g. 2026-11-01 or 2026-11-01T09:00:00')
+          }
           const recall = await service.recall({
             project,
             topic,
+            since: since.length > 0 ? new Date(Date.parse(since)).toISOString() : '',
             n_results: optionalNumber(args, 'n_results', { min: 1, max: 50 }),
           })
           if (recall.results.length === 0) {
             return result(
-              `No memories found for: ${[project, topic].filter(Boolean).join('/') || 'all'}\n`
-              + '这个范围里没有记忆。用 memory_browse action:"taxonomy" 看看实际存在的项目与话题，'
-              + '或去掉 project/topic 过滤再试。',
+              `No memories found for: ${[project, topic, since].filter(Boolean).join('/') || 'all'}\n`
+              + '这个范围里没有记忆。用 memory_browse action:"taxonomy" 看看实际存在的房间与类型，'
+              + '或去掉 project/topic/since 过滤再试。',
               { action, count: 0 },
             )
           }
-          const label = [project, topic].filter(Boolean).join('/') || 'all projects'
+          const label = [project, topic, since].filter(Boolean).join('/') || 'all rooms'
           const text = [
             `${recall.results.length} memories for ${label}:`,
-            '',
             ...recall.results.map(formatMemory),
           ].join('\n\n---\n\n')
           return result(truncate(text), { action, count: recall.results.length, project, topic })
@@ -220,17 +238,19 @@ export function createTools(service) {
       name: 'memory_browse',
       description:
         'Navigate the archive without searching: action:"status" is the store overview (totals, storage, backend health, '
-        + 'graph counts); "taxonomy" is the project → topic → count tree; "rooms" lists topic rooms; "graph" is the '
-        + 'palace graph of projects and tunnels; "tunnel" reads one shared topic across two projects '
-        + 'and requires topic + project_a + project_b; '
+        + 'graph counts); "taxonomy" is the room → material-type → count tree; "rooms" lists rooms with their counts; '
+        + '"topics" lists material types across rooms; "graph" is the palace graph of rooms and tunnels; '
+        + '"tunnel" reads one shared material type across two rooms (topic + project_a + project_b); '
+        + '"entry" reads one memory-card entry by its id (`#e4k2p`) — exact, no search; '
         + '"duplicate" checks whether content already exists before you write it (requires content). '
-        + 'Start with status or taxonomy when you do not yet know which project/topic to search.',
+        + 'Start with status or taxonomy when you do not yet know which room to look in.',
       parameters: parameters({
-        action: { type: 'string', enum: ['status', 'taxonomy', 'rooms', 'graph', 'tunnel', 'duplicate'], description: 'What to look at.' },
-        project: { type: 'string', description: 'rooms: optional project filter.' },
-        topic: { type: 'string', description: 'tunnel: the shared topic to traverse.' },
-        project_a: { type: 'string', description: 'tunnel: first project.' },
-        project_b: { type: 'string', description: 'tunnel: second project.' },
+        action: { type: 'string', enum: ['status', 'taxonomy', 'rooms', 'topics', 'graph', 'tunnel', 'entry', 'duplicate'], description: 'What to look at.' },
+        id: { type: 'string', description: 'entry: the memory-card id printed as #e4k2p.' },
+        project: { type: 'string', description: 'rooms/topics: optional room filter.' },
+        topic: { type: 'string', description: 'tunnel: the shared material type to traverse.' },
+        project_a: { type: 'string', description: 'tunnel: first room.' },
+        project_b: { type: 'string', description: 'tunnel: second room.' },
         content: { type: 'string', description: 'duplicate: the content to check.' },
         threshold: { type: 'number', minimum: 0, maximum: 1, description: 'duplicate: similarity threshold (default 0.9).' },
         n_results: { type: 'integer', minimum: 1, maximum: 50, description: 'tunnel: results to return (default 10, max 50).' },
@@ -238,7 +258,25 @@ export function createTools(service) {
       output: { schema: outputSchema, render },
       async execute(args) {
         try {
-          const action = requireAction(args, ['status', 'taxonomy', 'rooms', 'graph', 'tunnel', 'duplicate'])
+          const action = requireAction(args, ['status', 'taxonomy', 'rooms', 'topics', 'graph', 'tunnel', 'entry', 'duplicate'])
+          if (action === 'entry') {
+            const id = requireString(args, 'id', { max: 20 }).trim().replace(/^#/, '')
+            const entry = await service.entryById(id)
+            if (!entry) {
+              return result(
+                `没有编号为 ${id} 的条目。编号印在记忆卡上：\`[房间 · 12-11 15:20] #e4k2p 摘要\`，4–12 位小写字母数字。`,
+                { action, count: 0 },
+              )
+            }
+            const head = [
+              `## 条目 #${entry.entry_id}`,
+              '',
+              `- 房间：${entry.project}`,
+              `- 类型：${entry.topic}`,
+              `- 时间：${entry.timestamp}`,
+            ].join('\n')
+            return result(truncate(`${head}\n\n---\n\n${entry.content}`), entry)
+          }
           if (action === 'status') {
             const snapshot = await service.statusSnapshot()
             const lines = ['## Memory Status', '']
@@ -260,7 +298,7 @@ export function createTools(service) {
             if (stats.oldest) lines.push(`- **Range**: ${stats.oldest} → ${stats.newest}`)
             const projects = Object.entries(stats.projects)
             if (projects.length > 0) {
-              lines.push('', '### Projects')
+              lines.push('', '### Rooms')
               for (const [name, count] of projects.sort((a, b) => b[1] - a[1])) lines.push(`- ${name}: ${count}`)
             }
             const knowledge = await service.knowledgeStats().catch(() => null)
@@ -289,22 +327,34 @@ export function createTools(service) {
             return result(truncate(lines.join('\n')), tree)
           }
           if (action === 'rooms') {
-            const rooms = await service.rooms(optionalString(args, 'project') || undefined)
-            if (rooms.length === 0) return result('No rooms yet: no memories stored for the selected scope.', rooms)
-            const text = rooms.map(room => `- **${room.topic}**: ${room.count} memories — projects: ${room.projects.join(', ')}`).join('\n')
-            return result(`## Rooms\n\n${text}`, rooms)
+            const tree = await service.taxonomy()
+            if (tree.length === 0) return result('No rooms yet: no memories stored.', tree)
+            const text = [...tree]
+              .sort((a, b) => (b.total ?? 0) - (a.total ?? 0))
+              .map(room => {
+                const types = room.topics.map(topic => topic.topic).slice(0, 6).join(', ')
+                return `- **${room.project}**: ${room.total ?? room.topics.reduce((sum, topic) => sum + topic.count, 0)} memories — 类型：${types || '（无）'}`
+              })
+              .join('\n')
+            return result(`## Rooms\n\n${text}`, tree)
+          }
+          if (action === 'topics') {
+            const topics = await service.rooms(optionalString(args, 'project') || undefined)
+            if (topics.length === 0) return result('No material types yet for the selected scope.', topics)
+            const text = topics.map(topic => `- **${topic.topic}**: ${topic.count} memories — rooms: ${topic.projects.join(', ')}`).join('\n')
+            return result(`## Material types\n\n${text}`, topics)
           }
           if (action === 'graph') {
             const graph = await service.palace()
-            if (graph.nodes.length === 0) return result('No projects in the palace yet.', graph)
-            const lines = ['## Palace Graph', '', '### Wings (projects)']
+            if (graph.nodes.length === 0) return result('No rooms in the palace yet.', graph)
+            const lines = ['## Palace Graph', '', '### Rooms']
             for (const node of [...graph.nodes].sort((a, b) => b.memoryCount - a.memoryCount)) {
-              const rooms = node.topics.length > 0 ? ` — rooms: ${node.topics.join(', ')}` : ''
-              lines.push(`- **${node.name}** (${node.memoryCount} memories)${rooms}`)
+              const topics = node.topics.length > 0 ? ` — 类型：${node.topics.join(', ')}` : ''
+              lines.push(`- **${node.name}** (${node.memoryCount} memories)${topics}`)
             }
-            lines.push('', '### Tunnels (shared topics)')
+            lines.push('', '### Tunnels (shared material types)')
             if (graph.edges.length === 0) {
-              lines.push('No tunnels yet: every topic is project-unique. Sharing a topic across projects creates a tunnel.')
+              lines.push('No tunnels yet: every material type is room-unique. Sharing a type across rooms creates a tunnel.')
             } else {
               for (const edge of [...graph.edges].sort((a, b) => b.strength - a.strength)) {
                 lines.push(`- **${edge.projectA}** ↔ **${edge.projectB}** via "${edge.topic}" (${edge.strength} memories)`)
@@ -321,8 +371,8 @@ export function createTools(service) {
               // project/topic labels are normalised, so a typo silently becomes another name.
               return result(
                 `No memories found in tunnel: ${projectA} ↔ ${projectB} via "${topic}".\n`
-                + '先确认这三个名字确实存在：memory_browse action:"graph" 列出所有项目与隧道，'
-                + 'action:"rooms" 列出话题；标签会被规范化（小写、空格转连字符）。',
+                + '先确认这三个名字确实存在：memory_browse action:"graph" 列出所有房间与隧道，'
+                + 'action:"topics" 列出材料类型；标签会被规范化（小写、空格转连字符）。',
                 { action, count: 0 },
               )
             }

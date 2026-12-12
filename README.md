@@ -3,9 +3,9 @@
 DeepSeek Harness 的持久语义记忆插件，移植自 [pi-mempalace](https://github.com/Jabbslad/pi-mempalace) 0.2.1（MIT，见 [NOTICE.md](NOTICE.md)）。
 
 - SQLite + sqlite-vec 本地向量检索，FTS5 关键字回退
-- 按项目 / 话题组织记忆，支持宫殿图与跨项目隧道
+- 按房间 / 材料类型组织记忆（房间 = `project`，材料类型 = `topic`），支持宫殿图与跨房间隧道
 - 时序知识图谱（实体、三元组、有效期、失效、版本账本）
-- 只读日记、只读近期记忆预览
+- 只读日记、房间目录（L1，注入上下文）
 - 左侧栏管理面板：概览、记忆（只读归档与检索）、搜索、知识图谱、宫殿图、日记、设置
 - 4 个模型工具（`action` 分派）与 `/mempalace` 命令
 
@@ -83,29 +83,39 @@ HF_ENDPOINT=https://hf-mirror.com npm run setup:mempalace -- --warm-models
 
 配置键：`cloudEmbeddingDim`、`cloudEmbeddingTimeoutMs`、`cloudEmbeddingBatch`。运维与回滚步骤见仓库 [`docs/mempalace-multi-space-embedding.md`](../../docs/mempalace-multi-space-embedding.md)。
 
-## 自动召回
+## 检索入口（没有自动召回）
 
-用户消息到达后，`system-prompt/assemble` 瀑布把可能相关的旧事注入为一条 `mempalace:recall` 上下文：
+2026-12-11 起不再把旧事自动注入上下文：那是一条概率门，实测「从来没凑效过」。现在的入口按可靠度排：
 
-- **排序分**：`0.65·cosine + 0.15·lexical + 0.10·importance + 0.10·recency`；无查询向量时后三项按 0.35 归一化。
-- **资格分（`gate`）**：同一组信号但**去掉 recency**、其余按比例重归一化，阈值 `recallMinScore` 判的是它。
-  recency 是偏好不是证据——用含 recency 的分数做门限会让旧事随时间不可召回（实测：覆盖率刚好达标的
-  记忆在 60 天时复合分 0.398，已低于默认 0.4，且一路降到 0.293）。年龄只决定顺序，不决定资格。
-- **覆盖率门限 `recallMinCoverage`**（默认 0.35）：命中的旧事至少要包含问题里这么多内容。
-  分母取 **`min(查询 bigram 数, 内容 bigram 数)`**：
-  - 不取并集（Jaccard）——否则长记忆逐字包含整句查询也只得 0.06；
-  - 也不恒取查询长度——否则**一句话结论不可能覆盖比它更长的提问**（实测「记忆卡要用四工具」
-    对「记忆卡的工具是怎么设计的」只得 0.30，低于阈值而召回不到），而短笔记恰恰是最该被记住的。
-  内容比查询长时 `min` 不生效，所以长记忆的行为与"分母恒为查询"完全一致。
-- 只对真人用户消息触发，子代理与 system-prompt 快照不触发；每条用户消息只注入一次，后续步骤从历史读到同一块。
-  子代理的三种形态都算：`header.origin === 'subagent'`、`delegationDepth > 0`、`header.parentSessionId` 存在——任一成立即不注入。
-  **少于 4 个字符的用户消息不触发**（「嗯」「好」「继续」这类应答没有可检索的内容，查了也只会召回噪声）。
-- 超过 `recallTimeoutMs` 退回关键字；再失败则本回合不注入。
-- 敏感内容（密钥、证件/银行卡/手机号、私密话题）永不自动注入。
-- **两条列表规则不同，这是有意的**：给模型/注入用的列表（`memory_search`、`memory_browse action:"recall"`、隧道、近期预览）**过滤**敏感行；面板「记忆」页是你主动浏览自己的归档，**返回内容但标记**（「敏感内容」徽标）。导出是备份，**完整保留**，否则恢复时会丢数据。
-- 块自带 `【想起的旧事】` 页眉与「不是当前事实」页脚；长记忆的多块会折叠成一条，非首块标注「（第 N 段，节选）」。
+| 入口 | 用法 | 误差 |
+| --- | --- | --- |
+| 指针 | 记忆卡上的 `#e4k2p` → `memory_browse action:"entry" id:"e4k2p"` | 0（按 `archive_id` 前缀取回） |
+| 翻 | `memory_search action:"recall" project:"房间" since:"2026-11-01"` | 0（按时间列，不打分） |
+| 目录 | 上下文里的 `【记忆宫殿 · 房间目录】`（order 132） | 0（按房间聚合） |
+| 搜 | `memory_search action:"search" query=… project=…` | 概率 |
 
-开关：`recallInjectionEnabled`、`recallTopK`、`recallMinScore`（判 `gate`）、`recallMinCoverage`、`recallMaxChars`、`recallTimeoutMs`、`recallExcludeSensitive`。
+**为什么检索只能靠字面**：索引（FTS 词、CJK 三元组、LIKE）只匹配 `memories.content`，`project` /
+`topic` / 时间只是过滤条件；中文向量的距离分布 on-topic 与 off-topic 重叠（0.180 vs 0.206），阈值分不开。
+所以卡的正文按「字面优先」写：原话、路径、报错原文、命令一律照抄。
+
+**两条列表规则不同，这是有意的**：给模型用的列表（`memory_search`、`memory_browse action:"recall"`、
+隧道、房间目录）**过滤**敏感行；面板「记忆」页是你主动浏览自己的归档，**返回内容但标记**。
+导出是备份，**完整保留**，否则恢复时会丢数据。
+
+## 房间目录（L1）
+
+`systemPrompt.context` 的 `mempalace:index`（order 132）注入一份目录，一行一间房：
+
+```
+[记忆卡] 124 条 · 最新 12-11 · 在做：每轮摘要卡与召回拆除
+[皮肤] 31 条 · 最新 12-09 · 在做：A厨主题
+…（另有 6 个房间）
+```
+
+- 房间 = `project`（ActMem 每张卡都写房间名），材料类型 = `topic`（模型自定：报错 / 决定 / 证据 …）。
+- 最多 8 间、预算 `indexMaxTokens`（默认 200），按最近活动排序；超出的写在 footer 里。
+- 只在归档变化时失效重算（`invalidateWakeup`），不会每轮重写前缀；子 agent 不注入。
+- 开关：`indexInjectionEnabled`、`indexMaxTokens`。
 
 ## 命令
 
@@ -125,13 +135,15 @@ HF_ENDPOINT=https://hf-mirror.com npm run setup:mempalace -- --warm-models
 
 | 工具 | action | 用途 |
 | --- | --- | --- |
-| `memory_search` | `search` | 语义/关键字搜索，可按 project/topic 过滤 |
-| | `recall` | 按项目/话题读取上下文 |
-| `memory_browse` | `status` | 总量、项目分布、存储与后端状态 |
-| | `taxonomy` | 项目 → 话题树 |
-| | `rooms` | 话题房间列表 |
+| `memory_search` | `search` | 语义/关键字搜索，可按房间(project)/材料类型(topic)过滤 |
+| | `recall` | 按房间 + 时间翻最近条目（`since` 可选），结果带 `#编号` |
+| `memory_browse` | `status` | 总量、房间分布、存储与后端状态 |
+| | `taxonomy` | 房间 → 材料类型树 |
+| | `rooms` | 房间列表与条数 |
+| | `topics` | 材料类型跨房间列表 |
 | | `graph` | 宫殿图节点与隧道 |
-| | `tunnel` | 沿话题跨项目钻取 |
+| | `tunnel` | 沿材料类型跨房间钻取 |
+| | `entry` | 按卡上的 `#编号` 取回条目全文（0 误差） |
 | | `duplicate` | hash + 语义查重（只读，只报告不写入） |
 | `memory_fact` | `add` | 新增三元组（显式写入） |
 | | `query` | 按实体查询事实，可带 `at_time` |
@@ -227,7 +239,7 @@ POST /knowledge/rollback  回滚到更早的修订
 4. **知识图谱**：实体与事实 CRUD、失效、时间线，底部为只读知识版本账本
 5. **宫殿图**：项目节点与共享话题隧道（纯 SVG），可下钻
 6. **日记**：只读归档，按时间正序读取；写入已退役
-7. **设置**：话题推断与召回参数、向量来源与云端维度、向量探测、空间列表、导入导出、vacuum、reindex、预热与诊断
+7. **设置**：话题推断与房间目录参数、向量来源与云端维度、向量探测、空间列表、导入导出、vacuum、reindex、预热与诊断
 
 瞬时结果用顶部 toast，字段错误就地显示，后端降级用常驻横幅；破坏性操作均需二次确认。
 
@@ -239,7 +251,7 @@ POST /knowledge/rollback  回滚到更早的修订
 node --test tests/mempalace.test.mjs tests/mempalace-retire.test.mjs tests/mempalace-knowledge.test.mjs
 node tests/mempalace-spaces.test.mjs        # 多空间、旧库收养、宽度校验
 node tests/mempalace-cloud-embedding.test.mjs  # 云端请求、重试、熔断、插槽校验
-node tests/mempalace-recall.test.mjs        # 召回打分、敏感过滤、注入与超时兜底
+node tests/mempalace-retrieval.test.mjs     # 检索（搜索/翻页/房间目录/编号取回/敏感过滤）
 ```
 
 Windows 上 `node --test tests/mempalace*.test.mjs` 会因子进程命名管道被沙箱拒绝而失败，逐个文件跑即可。

@@ -26,13 +26,11 @@ export const DEFAULTS = Object.freeze({
   cloudEmbeddingDim: 512,
   cloudEmbeddingTimeoutMs: 15_000,
   cloudEmbeddingBatch: 16,
-  recallInjectionEnabled: true,
-  recallTopK: 4,
-  recallMinScore: 0.4,
-  recallMinCoverage: 0.35,
-  recallMaxChars: 600,
-  recallTimeoutMs: 1200,
-  recallExcludeSensitive: true,
+  // 自动召回已拆除（2026-12-11）：检索入口是房间目录 + 手动 memory_search。
+  searchExcludeSensitive: true,
+  // 房间目录（L1）注入：进程内同步渲染，预算按 token 算。
+  indexInjectionEnabled: true,
+  indexMaxTokens: 200,
   archiveMaxItems: 200,
   archiveMaxBytes: 384 * 1024,
   archiveMaxContentChars: 40_000,
@@ -99,13 +97,11 @@ export function validateConfig(input) {
     cloudEmbeddingDim: integer(input.cloudEmbeddingDim, 'cloudEmbeddingDim', 64, 4096),
     cloudEmbeddingTimeoutMs: integer(input.cloudEmbeddingTimeoutMs, 'cloudEmbeddingTimeoutMs', 1000, 120_000),
     cloudEmbeddingBatch: integer(input.cloudEmbeddingBatch, 'cloudEmbeddingBatch', 1, 64),
-    recallInjectionEnabled: boolean(input.recallInjectionEnabled, 'recallInjectionEnabled'),
-    recallTopK: integer(input.recallTopK, 'recallTopK', 1, 8),
-    recallMinScore: Number(input.recallMinScore),
-    recallMinCoverage: Number(input.recallMinCoverage),
-    recallMaxChars: integer(input.recallMaxChars, 'recallMaxChars', 200, 4000),
-    recallTimeoutMs: integer(input.recallTimeoutMs, 'recallTimeoutMs', 100, 5000),
-    recallExcludeSensitive: boolean(input.recallExcludeSensitive, 'recallExcludeSensitive'),
+    // 自动召回已拆除（2026-12-11）：检索入口是房间目录 + 手动 memory_search。
+    searchExcludeSensitive: boolean(input.searchExcludeSensitive, 'searchExcludeSensitive'),
+    // 房间目录（L1）注入：进程内同步渲染，预算按 token 算。
+    indexInjectionEnabled: boolean(input.indexInjectionEnabled, 'indexInjectionEnabled'),
+    indexMaxTokens: integer(input.indexMaxTokens, 'indexMaxTokens', 64, 2000),
     archiveMaxItems: integer(input.archiveMaxItems, 'archiveMaxItems', 1, 200, 200),
     archiveMaxBytes: integer(input.archiveMaxBytes, 'archiveMaxBytes', 1024, 384 * 1024, 384 * 1024),
     archiveMaxContentChars: integer(input.archiveMaxContentChars, 'archiveMaxContentChars', 100, 40_000, 40_000),
@@ -113,12 +109,6 @@ export function validateConfig(input) {
   }
   if (!Number.isFinite(config.dedupeThreshold) || config.dedupeThreshold < 0 || config.dedupeThreshold > 1) {
     fail('dedupeThreshold must be between 0 and 1')
-  }
-  if (!Number.isFinite(config.recallMinScore) || config.recallMinScore < 0 || config.recallMinScore > 1) {
-    fail('recallMinScore must be between 0 and 1')
-  }
-  if (!Number.isFinite(config.recallMinCoverage) || config.recallMinCoverage < 0 || config.recallMinCoverage > 1) {
-    fail('recallMinCoverage must be between 0 and 1')
   }
   if (config.chunkOverlap >= config.chunkSize) fail('chunkOverlap must be smaller than chunkSize')
   if (config.minChunkSize > config.chunkSize) fail('minChunkSize must not exceed chunkSize')
