@@ -833,7 +833,7 @@ window.__ModuleLoader__.load({
 
     function DiaryTab() {
       const [agentName, setAgentName] = useState(() => {
-        try { return window.localStorage.getItem('dsh-mempalace.diary-agent') || 'agent' } catch { return 'agent' }
+        try { return window.localStorage.getItem('dsh-mempalace.diary-agent') || 'daily' } catch { return 'daily' }
       })
       const [lastN, setLastN] = useState(10)
       const [entries, setEntries] = useState(null)
@@ -854,7 +854,7 @@ window.__ModuleLoader__.load({
             h(Field, { label: 'Agent 名称' }, h('input', { value: agentName, onChange: event => setAgentName(event.target.value) })),
             h(Field, { label: '读取条数' }, h('input', { type: 'number', min: 1, max: 100, value: lastN, onChange: event => setLastN(Number(event.target.value) || 10) })),
             h('div', { className: 'mz-field' }, h('span', null, '操作'), button('读取', load))),
-          h('p', { className: 'mz-hint' }, '日记为只读归档：写入已退役，新的个人记忆由 ActMem 提交。')),
+          h('p', { className: 'mz-hint' }, '日记由「她的简报」的日报写入（agent=daily，按日期幂等）；面板只读。')),
         h(Failure, { error, onRetry: load }),
         // `entries === null` means "not loaded yet". Rendering nothing left the tab blank on
         // first open, indistinguishable from an empty diary.
@@ -977,7 +977,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'mz-row' },
             h('label', { className: 'mz-check' }, toggle('indexInjectionEnabled'), '上下文注入房间目录'),
             h(Field, { label: '目录 token 上限' }, h('input', { type: 'number', min: 64, max: 2000, value: config.indexMaxTokens, onChange: event => setConfig({ ...config, indexMaxTokens: Number(event.target.value) }) }))),
-          h('p', { className: 'mz-hint' }, '不再自动召回：上下文里只有一份房间目录（房间 · 条数 · 最新 · 在做）。看细节用 memory_search 按房间+时间翻，'
+          h('p', { className: 'mz-hint' }, '不再自动召回：上下文里只有一份房间目录（房间 · 条数 · 最新；开发者模式开启时另有「在做」）。看细节用 memory_search 按房间+时间翻，'
             + '或按记忆卡上的 #编号用 memory_browse action:"entry" 直接取回全文。'),
           h('h3', null, '分块'),
           h('div', { className: 'mz-row' },

@@ -1535,16 +1535,18 @@ export class MemoryStore {
     const project = options.project || null
     const maxTokens = clamp(options.max_tokens, 64, 8000, 800)
     const maxChars = maxTokens * 4
-    // The budget is part of the key. Keying on project alone meant the first call's
-    // budget was the only budget: changing `wakeUpMaxTokens` in the panel changed
-    // nothing, because the cached preview was returned regardless of the new size.
-    const key = `${project ?? '*'}:${maxTokens}`
+    const includeDoing = options.includeDoing !== false
+    // The budget and the developer-mode form are part of the key. Keying on project
+    // alone meant the first call's budget was the only budget: changing
+    // `wakeUpMaxTokens` in the panel changed nothing, because the cached preview was
+    // returned regardless of the new size.
+    const key = `${project ?? '*'}:${maxTokens}:${includeDoing ? 'd' : 'n'}`
     const cached = this.l1Cache.get(key)
     if (cached) return cached
     // The body is already fitted to `maxChars`; a blunt slice here would cut off the
     // "N more rooms" footer, which is the one line that keeps a bounded directory from
     // being read as the whole palace.
-    const text = this.#generateL1(project, maxChars)
+    const text = this.#generateL1(project, maxChars, includeDoing)
     const result = { text, token_estimate: estimateTokens(text) }
     this.l1Cache.set(key, result)
     return result
@@ -1561,9 +1563,10 @@ export class MemoryStore {
    *
    * @param project - 只看一个房间，或 `null` 看全部。
    * @param maxChars - 正文的字符预算（调用方自己加抬头）。
+   * @param includeDoing - false 时省略「在做」现况（陪伴模式）。
    * @returns 目录正文；没有归档时返回 ''。
    */
-  #generateL1(project, maxChars) {
+  #generateL1(project, maxChars, includeDoing = true) {
     if (this.countAll() === 0) return ''
     const scopeSql = project ? ' AND project = ?' : ''
     const scopeParams = project ? [project] : []
@@ -1590,7 +1593,7 @@ export class MemoryStore {
         ORDER BY timestamp DESC, chunk_index ASC
         LIMIT 1
       `).get(room)
-      const doing = headlineOf(newest?.content)
+      const doing = includeDoing ? headlineOf(newest?.content) : ''
       const header = `[${room}] ${row.cnt} 条 · 最新 ${monthDay(row.latest)}`
       const line = doing.length > 0 ? `${header} · 在做：${doing}` : header
       if (used + line.length + 1 > maxChars) break

@@ -16,7 +16,7 @@ import {
 
 const RECENT_MEMORY_HEADER = [
   '## 记忆宫殿 · 房间目录',
-  '只读归档的房间目录：房间 · 条数 · 最近活动 · 在做。要点全文用 memory_search / memory_browse action:"entry" 翻。',
+  '只读归档的房间目录：房间 · 条数 · 最近活动。要点全文用 memory_search / memory_browse action:"entry" 翻。',
 ].join('\n')
 
 function errorMessage(error) {
@@ -26,7 +26,7 @@ function errorMessage(error) {
 export class MempalaceService {
   constructor({
     stateDir, config, logger = console, setupMarkerPath = '', subject = null,
-    home = null, resolveKey = null, fetch = null, now, sleep,
+    home = null, resolveKey = null, fetch = null, now, sleep, developerModeOff = () => false,
   }) {
     this.stateDir = stateDir
     this.home = home || path.dirname(stateDir)
@@ -38,6 +38,7 @@ export class MempalaceService {
     this.fetch = fetch
     this.now = now
     this.sleep = sleep
+    this.developerModeOff = developerModeOff
     this.resolvedSubject = null
     this.state = 'idle'
     this.readyError = null
@@ -175,7 +176,11 @@ export class MempalaceService {
     return this.#withStore(store => {
       const target = project || this.config.defaultProject || null
       if (store.size === 0) return { text: '', tokens: 0, project: target }
-      const result = store.wakeup({ project: target, max_tokens: this.config.wakeUpMaxTokens })
+      const result = store.wakeup({
+        project: target,
+        max_tokens: this.config.wakeUpMaxTokens,
+        includeDoing: true,
+      })
       return {
         text: result.text.trim() ? `${RECENT_MEMORY_HEADER}\n\n${result.text}` : '',
         tokens: result.token_estimate,
@@ -224,7 +229,11 @@ export class MempalaceService {
   wakeupText() {
     if (this.state !== 'ready' || !this.store || !this.store.opened) return ''
     try {
-      const result = this.store.wakeup({ project: this.config.defaultProject || null, max_tokens: this.config.indexMaxTokens })
+      const result = this.store.wakeup({
+        project: this.config.defaultProject || null,
+        max_tokens: this.config.indexMaxTokens,
+        includeDoing: true,
+      })
       return String(result.text ?? '').trim()
     } catch (error) {
       this.logger.warn?.(`dsh-mempalace: 房间目录不可用：${errorMessage(error)}`)
@@ -366,6 +375,11 @@ export class MempalaceService {
 
   async diaryRead(input) {
     return this.#withStore(store => store.diaryRead(input))
+  }
+
+  /** 写一条日记（日报用；store 层已有 diaryWrite，服务层此前没暴露）。 */
+  async diaryWrite(input) {
+    return this.#withStore(store => store.diaryWrite(input))
   }
 
   async exportAll() {

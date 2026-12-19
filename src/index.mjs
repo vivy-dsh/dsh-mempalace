@@ -7,6 +7,7 @@ import { registerMempalaceHttp } from './http.mjs'
 import { registerMempalaceInternal } from './internal.mjs'
 import { retireLegacyState } from './retire.mjs'
 import { resolveSubject } from '../../_shared/subject.mjs'
+import { readDeveloperMode } from '../../_shared/developer-mode.mjs'
 import { applyTools } from './tools.mjs'
 import { applyCommands } from './commands.mjs'
 
@@ -66,6 +67,7 @@ export function apply(ctx, pluginConfig = {}) {
     stateDir,
     home,
     config,
+    developerModeOff: () => false,
     logger: ctx.logger,
     setupMarkerPath,
     subject: () => resolveSubject({ env: process.env, webServer: ctx.webServer }),
