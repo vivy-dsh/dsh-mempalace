@@ -9,9 +9,9 @@ DeepSeek Harness 的持久语义记忆插件，移植自 [pi-mempalace](https://
 - 左侧栏管理面板：概览、记忆（只读归档与检索）、搜索、知识图谱、宫殿图、日记、设置
 - 4 个模型工具（`action` 分派）与 `/mempalace` 命令
 
-开发者模式（`$DSH_HOME/developer-mode.json`）关闭时，房间目录省略每个房间「在做」那一句，
-只留房间、条数与最近日期；`wakeup()` 的 `includeDoing` 由宿主 `developerModeOff` 传入。
-见 [`docs/companion-developer-mode.md`](../../docs/companion-developer-mode.md)。
+2026-12-17 起，开发者模式不再影响房间目录：`wakeup()` 的 `includeDoing` 恒为 true，
+每个房间仍拼「在做」那一句。见
+[`docs/companion-developer-mode.md`](../../docs/companion-developer-mode.md)。
 
 ## 安装
 

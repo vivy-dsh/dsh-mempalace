@@ -977,7 +977,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'mz-row' },
             h('label', { className: 'mz-check' }, toggle('indexInjectionEnabled'), '上下文注入房间目录'),
             h(Field, { label: '目录 token 上限' }, h('input', { type: 'number', min: 64, max: 2000, value: config.indexMaxTokens, onChange: event => setConfig({ ...config, indexMaxTokens: Number(event.target.value) }) }))),
-          h('p', { className: 'mz-hint' }, '不再自动召回：上下文里只有一份房间目录（房间 · 条数 · 最新；开发者模式开启时另有「在做」）。看细节用 memory_search 按房间+时间翻，'
+          h('p', { className: 'mz-hint' }, '不再自动召回：上下文里只有一份房间目录（房间 · 条数 · 最新 · 在做）。看细节用 memory_search 按房间+时间翻，'
             + '或按记忆卡上的 #编号用 memory_browse action:"entry" 直接取回全文。'),
           h('h3', null, '分块'),
           h('div', { className: 'mz-row' },
