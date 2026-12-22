@@ -224,6 +224,16 @@ export function registerMempalaceHttp(ctx, service) {
           if (invalidated.status === 'not_found') {
             return fail(404, 'NOT_FOUND', '没有找到仍有效的事实', '先用知识图谱查询确认主语、谓语和宾语')
           }
+          if (invalidated.status === 'ambiguous') {
+            const ids = invalidated.ids ?? []
+            return send(res, 409, {
+              ok: false,
+              code: 'AMBIGUOUS',
+              error: `同一三元组有 ${ids.length} 条有效事实：${ids.map(id => `#${id}`).join(', ')}`,
+              hint: '请在请求体里带上 id 指定要失效的那一条（triple id）',
+              ids,
+            })
+          }
           return send(res, 200, { ok: true, ...invalidated })
         }
         if (route === '/knowledge/timeline' && req.method === 'GET') {

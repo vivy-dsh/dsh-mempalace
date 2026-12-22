@@ -1622,7 +1622,7 @@ export class MemoryStore {
     const rows = this.db.prepare(`
       SELECT archive_id, project, topic, timestamp, content, chunk_index
       FROM memories
-      WHERE archive_id LIKE ? ESCAPE '\\'
+      WHERE archive_id LIKE ? ESCAPE '\\' AND sensitive = 0
       ORDER BY timestamp DESC, chunk_index ASC
     `).all(`arch\\_card\\_${id}\\_r%`)
     if (rows.length === 0) return null
@@ -2358,6 +2358,26 @@ export class MemoryStore {
       predicate,
       `ent_${contentHash(String(object).toLowerCase())}`,
     )?.id ?? null
+  }
+
+  /**
+   * Every still-valid triple for one (subject, predicate, object), newest first.
+   *
+   * The same triple can exist more than once (different project or valid_from), and
+   * `findTriple` only reports the newest. Callers that are about to invalidate a fact must
+   * see all of them first, so an ambiguous target is refused instead of silently picking one.
+   * @returns triple ids, `created_at DESC`.
+   */
+  findActiveTriples(subject, predicate, object) {
+    return this.db.prepare(`
+      SELECT id FROM triples
+      WHERE subject = ? AND predicate = ? AND object = ? AND valid_to IS NULL
+      ORDER BY created_at DESC, id DESC
+    `).all(
+      `ent_${contentHash(String(subject).toLowerCase())}`,
+      predicate,
+      `ent_${contentHash(String(object).toLowerCase())}`,
+    ).map(row => row.id)
   }
 
   findAnyTriple(subject, predicate, object) {

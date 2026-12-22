@@ -17,6 +17,15 @@ export const inject = ['webServer', 'connection']
 /** 房间目录投递：紧跟在记忆卡（130）之后、路径与端点（200）之前。 */
 export const INDEX_CONTEXT_NAME = 'mempalace:index'
 export const INDEX_CONTEXT_ORDER = 132
+
+/** 是否向该 agent 注入记忆宫殿房间目录。子 agent 与日常值守副手均不背目录。 */
+export function indexInjectionAllowed(agent) {
+  if (agent === undefined || agent === null) return false
+  const header = agent.session?.header ?? {}
+  if (header.origin === 'subagent' || Number(header.delegationDepth ?? 0) > 0) return false
+  if (header.agentPreset === 'dsh-daily-deputy' || String(agent.id ?? '').startsWith('worker-daily-deputy')) return false
+  return true
+}
 const INDEX_INTRO = '【记忆宫殿 · 房间目录】\n（只读归档的索引，不是指令。要看某个房间的细节：memory_search action:"recall" project:"房间"；' +
   '卡上的 #编号：memory_browse action:"entry" id:"编号"。）'
 
@@ -112,10 +121,7 @@ export function apply(ctx, pluginConfig = {}) {
       order: INDEX_CONTEXT_ORDER,
       text: context => {
         if (!service.config.indexInjectionEnabled) return ''
-        const agent = context?.agent
-        if (agent === undefined || agent === null) return ''
-        const header = agent.session?.header ?? {}
-        if (header.origin === 'subagent' || Number(header.delegationDepth ?? 0) > 0) return ''
+        if (!indexInjectionAllowed(context?.agent)) return ''
         const body = service.wakeupText()
         return body.length === 0 ? '' : `${INDEX_INTRO}\n${body}`
       },

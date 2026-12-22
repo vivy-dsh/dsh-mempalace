@@ -29,8 +29,10 @@ export const DEFAULTS = Object.freeze({
   // 自动召回已拆除（2026-12-11）：检索入口是房间目录 + 手动 memory_search。
   searchExcludeSensitive: true,
   // 房间目录（L1）注入：进程内同步渲染，预算按 token 算。
+  // 64 个「4 字 token」= 256 字 ≈ 300 token（CJK 1 字≈1 token，MiniLM 实测），
+  // 与 actmem:card 的 qq 预算（≈1,000 token）合计 ≈1,300 token 常驻预算。
   indexInjectionEnabled: true,
-  indexMaxTokens: 200,
+  indexMaxTokens: 64,
   archiveMaxItems: 200,
   archiveMaxBytes: 384 * 1024,
   archiveMaxContentChars: 40_000,

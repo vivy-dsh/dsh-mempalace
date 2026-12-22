@@ -413,6 +413,7 @@ export function createTools(service) {
         valid_to: { type: 'string', description: 'add: ISO date when the fact stopped being true.' },
         at_time: { type: 'string', description: 'query: ISO date/time to read the facts as of that moment.' },
         ended: { type: 'string', description: 'invalidate: ISO date when the fact ended (default now).' },
+        id: { type: 'integer', minimum: 1, description: 'invalidate: triple id (#123 from query/add); 多条同三元组时必填' },
         project: { type: 'string', description: 'Optional project context (add defaults to the session project; query filters by it).' },
       }, ['action']),
       output: { schema: outputSchema, render },
@@ -465,12 +466,22 @@ export function createTools(service) {
             const subject = requireString(args, 'subject', { max: 300 })
             const predicate = requireString(args, 'predicate', { max: 200 })
             const object = requireString(args, 'object', { max: 300 })
+            let id
+            if (args?.id !== undefined && args.id !== null && args.id !== '') {
+              id = Number(args.id)
+              if (!Number.isInteger(id) || id <= 0) invalid('"id" must be a positive integer')
+            }
             const invalidated = await service.invalidateFact(
               subject, predicate, object,
               optionalString(args, 'ended', { max: 64 }) || new Date().toISOString(),
+              id ?? null,
             )
             if (invalidated.status === 'not_found') {
               invalid(`no active fact found for ${subject} ${predicate} ${object}; use memory_fact action:"query" to inspect it`)
+            }
+            if (invalidated.status === 'ambiguous') {
+              const candidates = (invalidated.ids ?? []).map(value => `#${value}`).join(', ')
+              invalid(`multiple active facts match ${subject} ${predicate} ${object}: ${candidates}; pass "id" to choose one (#123)`)
             }
             return result(`Invalidated fact #${invalidated.id} (r${invalidated.revision}): ${subject} ${predicate} ${object}.`, invalidated)
           }

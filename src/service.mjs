@@ -350,14 +350,32 @@ export class MempalaceService {
     })
   }
 
-  async invalidateFact(subject, predicate, object, validTo) {
+  /**
+   * Invalidate a fact. With `id` the given triple is invalidated (must be a positive integer).
+   * Without `id` the triple is looked up by (subject, predicate, object): 0 matches → not_found,
+   * exactly 1 → that one, more than one → `ambiguous` with the candidate ids. Silently picking
+   * the newest of several active facts could invalidate the wrong one.
+   */
+  async invalidateFact(subject, predicate, object, validTo, id = null) {
     return this.#withStore(async store => {
-      const id = store.findTriple(subject, predicate, object)
-      if (id === null) return { status: 'not_found' }
+      let target = null
+      if (id !== null && id !== undefined) {
+        target = Number(id)
+        if (!Number.isInteger(target) || target <= 0) {
+          const error = new Error(`triple id 必须是正整数，收到 ${JSON.stringify(id)}`)
+          error.code = 'INVALID_ARGS'
+          throw error
+        }
+      } else {
+        const ids = store.findActiveTriples(subject, predicate, object)
+        if (ids.length === 0) return { status: 'not_found' }
+        if (ids.length > 1) return { status: 'ambiguous', ids }
+        target = ids[0]
+      }
       const view = await this.knowledgeWrite({
-        op: { op: 'invalidate_triple', tripleId: id, validTo: validTo || new Date().toISOString() },
+        op: { op: 'invalidate_triple', tripleId: target, validTo: validTo || new Date().toISOString() },
       })
-      return { status: 'invalidated', id, revision: view.revision }
+      return { status: 'invalidated', id: target, revision: view.revision }
     })
   }
 
